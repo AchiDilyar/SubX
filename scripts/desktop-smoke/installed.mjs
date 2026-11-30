@@ -68,14 +68,20 @@ try {
   upper.cues[1].splitNeedsReview = true
   project.tracks.push(upper, lower)
   project.links.push([upper.cues[0].id, lower.cues[0].id])
+  project.bindings = [[upper.cues[0].id, upper.cues[1].id]]
+  project.script = { bilingual: true, lines: [{ id: 'bilingual-smoke', text: '打轴测试', second: 'Punch test' }], tracks: {} }
   let inputAss = await readFile(fixture('styles.ass'), 'utf8')
   const checkFonts = process.platform === 'darwin'
   if (checkFonts) {
     const fontProbeStyle = inputAss.match(/^Style: Default,.*$/m)[0].replace('Default,Noto Sans SC', 'FontProbe,Courier New')
-    inputAss = inputAss.replace('[Events]', fontProbeStyle + '\n\n[Events]')
+    const missingProbeStyle = fontProbeStyle.replace('FontProbe,Courier New', 'MissingProbe,SubX Missing Test Font')
+    const bundledProbeStyle = fontProbeStyle.replace('FontProbe,Courier New', 'BundledProbe,Noto Sans SC')
+    inputAss = inputAss.replace('[Events]', [fontProbeStyle, missingProbeStyle, bundledProbeStyle, '', '[Events]'].join('\n'))
     inputAss += [
       String.raw`Dialogue: 0,0:00:00.00,0:00:00.50,,FontProbe,0,0,0,,{\an5\fad(0,0)}iiiiiiiiiiiiiiiiiiii`,
       String.raw`Dialogue: 0,0:00:00.50,0:00:01.00,,FontProbe,0,0,0,,{\an5\fad(0,0)\fnGeorgia}iiiiiiiiiiiiiiiiiiii`,
+      String.raw`Dialogue: 0,0:00:04.00,0:00:04.50,,MissingProbe,0,0,0,,{\an5\fad(0,0)}缺失字体 Aa`,
+      String.raw`Dialogue: 0,0:00:04.50,0:00:05.00,,BundledProbe,0,0,0,,{\an5\fad(0,0)}缺失字体 Aa`,
       '',
     ].join('\n')
   }
@@ -258,7 +264,87 @@ try {
     const pixels = canvas.getContext("2d").getImageData(canvas.width * .35, canvas.height * .05, canvas.width * .30, canvas.height * .25).data
     return pixels.some((value, i) => i % 4 === 3 && value > 180)
   })()`))
+  if (checkFonts) {
+    const getPreviewPixels = `(() => {
+      const canvas = document.querySelector('.ass-layer:not(.generated-layer)')
+      if (canvas?.dataset.ready !== 'true') return ''
+      const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+      let count = 0, hash = 0
+      for (let index = 3; index < pixels.length; index += 4) {
+        if (!pixels[index]) continue
+        count++
+        hash = (Math.imul(hash, 31) + index + pixels[index]) >>> 0
+      }
+      return count ? count + ':' + hash : ''
+    })()`
+    async function previewAt(time, previous) {
+      await evaluate('document.querySelector("video").currentTime = ' + time)
+      await waitFor('complete preview seek', () => evaluate(`!document.querySelector('video').seeking &&
+        Math.abs(document.querySelector('video').currentTime - ${time}) < .01`))
+      return waitFor('render new ASS pixels', async () => {
+        const pixels = await evaluate(getPreviewPixels)
+        return pixels && pixels !== previous ? pixels : ''
+      })
+    }
+    const normal = await evaluate(getPreviewPixels)
+    const missing = await previewAt(4.25, normal)
+    const between = await previewAt(2, missing)
+    assert.equal(missing, await previewAt(4.75, between), 'Use the bundled font glyphs for a missing font')
+    await evaluate(`[...document.querySelectorAll('.style-list-item')].find(row => row.title === 'MissingProbe').querySelector('[aria-label=编辑]').click()`)
+    await waitFor('highlight the missing font in its selector', () => evaluate(`document.querySelector('.style-font-button[aria-invalid="true"]')?.textContent === 'SubX Missing Test Font'`))
+    assert(await evaluate(`!document.querySelector('dialog[open], #check-fonts, #font-check-dialog')`))
+    await evaluate(`document.querySelector('.style-font-button').click()`)
+    await waitFor('list the bundled font', () => evaluate(`[...document.querySelectorAll('#style-font-options button')].some(option => option.textContent === 'Noto Sans SC')`))
+    await evaluate(`[...document.querySelectorAll('#style-font-options button')].find(option => option.textContent === 'Noto Sans SC').click()`)
+    await waitFor('clear the missing state after choosing a font', () => evaluate(`document.querySelector('.style-font-button:not([aria-invalid])')?.textContent === 'Noto Sans SC'`))
+    await evaluate(`document.querySelector('#style-editor .discard-draft').click()`)
+    await waitFor('restore the missing font after discarding the draft', () => evaluate(`document.querySelector('.style-font-button[aria-invalid="true"]')?.textContent === 'SubX Missing Test Font'`))
+    console.log('PASS missing ASS fonts are highlighted locally and render with the bundled default font')
+  }
   console.log('PASS SubX bundle opens a project and renders bilingual subtitles, ASS positioning and the watermark')
+  for (const playing of [false, true]) {
+    await waitFor('seek before checking selected cue border', () => evaluate('!document.querySelector("video").seeking'))
+    assert(await evaluate(`(() => {
+      const cue = document.querySelector(${JSON.stringify(playing ? '.cue.playing' : '.cue:not(.playing)')})
+      cue.click()
+      const style = getComputedStyle(cue)
+      return cue.classList.contains('selected') && cue.classList.contains('playing') === ${playing} &&
+        style.borderColor === 'rgb(255, 59, 48)' && style.boxShadow === 'rgb(255, 59, 48) 0px 0px 0px 1px inset' &&
+        style.outlineStyle === 'none'
+    })()`), 'Show only the red selected border with playing=' + playing)
+  }
+  console.log('PASS selected cue borders remain red at and away from the playhead')
+  const linkedMember = JSON.stringify(`.cue[data-cue-id="${lower.cues[0].id}"]`)
+  await evaluate(`document.querySelector(${linkedMember}).click()`)
+  assert(await evaluate(`document.querySelectorAll('.cue.selected svg use[href="#i-link"]').length === 3`))
+  await evaluate(`document.querySelector(${linkedMember}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))`)
+  await evaluate(`[...document.querySelectorAll('#timeline-menu button')].find(button => button.textContent === '解除链接').click()`)
+  assert(await evaluate(`!document.querySelector('.cue svg use[href="#i-link"]')`))
+  await evaluate(`document.querySelector('#undo').click()`)
+  console.log('PASS bundle migrates a three-cue group and unlinks it from any member')
+
+  await evaluate(`document.querySelector('#script-tab').click()
+    document.querySelector('video').currentTime = 1`)
+  await waitFor('seek before punching against real video', () => evaluate(`!document.querySelector('video').seeking &&
+    Math.abs(document.querySelector('video').currentTime - 1) < .01`))
+  await evaluate(`if (document.querySelector('video').paused) document.querySelector('#play').click()`)
+  await waitFor('begin actual video playback', () => evaluate(`!document.querySelector('video').paused`))
+  const pressedAt = await evaluate(`(() => {
+    const start = document.querySelector('video').currentTime
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }))
+    return start
+  })()`)
+  await waitFor('play video during the J hold', () => evaluate(`document.querySelector('video').currentTime >= ${pressedAt + .4}`))
+  await evaluate(`document.body.dispatchEvent(new KeyboardEvent('keyup', { key: 'J', bubbles: true }))
+    document.querySelector('#play').click()`)
+  assert(await evaluate(`(() => {
+    const [first, second] = document.querySelectorAll('.track-lane .cue')
+    return first?.textContent === '打轴测试' && second?.textContent === 'Punch test' &&
+      first.dataset.range === second.dataset.range && first.querySelector('svg') && second.querySelector('svg') &&
+      document.querySelector('#script-progress').textContent.startsWith('1 / 1')
+  })()`))
+  await evaluate(`document.querySelector('#undo').click()`)
+  console.log('PASS bundle punches both parts of a script row while real video plays')
   await evaluate('setTimeout(() => window.subx.quit(), 50)')
   await waitFor('SubX to quit', () => child.exitCode !== null)
   assert.equal(child.exitCode, 0)

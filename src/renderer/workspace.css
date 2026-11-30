@@ -199,11 +199,8 @@ button.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .script-line.punched { color: #9a9a9a; }
 .script-line .script-index { color: var(--muted); font-variant-numeric: tabular-nums; }
 .script-line .script-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.script-line .script-text small { display: block; color: #a9b7c8; }
+.script-line .script-text .icon { width: 13px; height: 13px; margin-inline: 7px; color: var(--muted); }
 .script-line .script-time { color: var(--muted); font-variant-numeric: tabular-nums; }
-.script-mode { display: flex; gap: 14px; margin: 4px 0 10px; }
-.script-mode label { display: flex; align-items: center; gap: 6px; }
-.script-mode input { width: auto; }
 video, #preview-canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .captions { font-family: var(--system-font); }
 .captions, #ass-overlays, .ass-layer { position: absolute; inset: 0; pointer-events: none; }
@@ -399,19 +396,15 @@ input[type=range] { margin: 0; accent-color: var(--accent); }
 .cue::after { right: 2px; }
 .cue:hover::before, .cue:hover::after { opacity: 1; }
 .cue.trim-edge { cursor: ew-resize; }
-.cue-binding-dot { position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: #f4a447; pointer-events: none; }
-.cue.playing .cue-binding-dot { background: #fff; }
-.cue.selected .cue-binding-dot { background: #ff3b30; }
 /* 缩得很小时按真实时长画窄块：去掉内边距和边框，块间留 1px 缝隙，右侧不再被下一块盖住。 */
 .cue.dense { padding-inline: 0; border-color: transparent; }
 .cue.dense::before, .cue.dense::after { display: none; }
 
-.cue.selected { border-color: #ff3b30; box-shadow: inset 0 0 0 1px #ff3b30, 0 0 0 1px #fff; z-index: 2; }
-.cue.paired { z-index: 1; }
+.cue.selected { border-color: #ff3b30; box-shadow: inset 0 0 0 1px #ff3b30; z-index: 2; }
 .cue.drag-overlap { outline: 2px solid #d6a963; outline-offset: -2px; }
 /* 播放态保持白色正文（4.74:1），用琥珀色边框与内描边区分，不靠降低文字对比度。 */
 .cue.playing { color: var(--cue-text); border-color: var(--cue-playing); box-shadow: inset 0 0 0 1px var(--cue-playing); text-shadow: 0 1px 2px #000c; }
-.cue.playing.selected { border-color: #ff3b30; box-shadow: inset 0 0 0 1px #ff3b30, 0 0 0 1px #fff; }
+.cue.playing.selected { border-color: #ff3b30; box-shadow: inset 0 0 0 1px #ff3b30; }
 .cue.locked { cursor: default; }
 #track-data[data-timeline-tool="split"] { cursor: url("../assets/icons/razor-cursor-blocked.svg") 7 16, not-allowed; }
 #track-data[data-timeline-tool="select-forward"] { cursor: url("../assets/icons/track-select-right-cursor.svg") 16 16, e-resize; }
@@ -437,6 +430,7 @@ dialog:not([open]) { display: none !important; }
 .picker-list button:hover { background: #33383f; }
 .picker-list button[aria-selected=true] { background: var(--accent-state); color: #eef5ff; }
 .style-font-button { min-width: 0; min-height: var(--control-h); height: var(--control-h); padding-inline: 8px; }
+.style-font-button[aria-invalid="true"] { border-color: var(--danger); color: var(--danger); }
 .style-font-button::after { flex: 0 0 7px; }
 .style-font-button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .style-font-picker {
@@ -522,10 +516,6 @@ dialog .dialog-actions button.primary:hover:not(:disabled) { background: var(--a
 #blank-video-dialog { width: 470px; overflow: visible; }
 #shift-dialog { width: 440px; }
 #recover-dialog { width: 440px; }
-#font-check-dialog { width: 440px; }
-#font-check-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; max-height: 260px; overflow: auto; }
-#font-check-list li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 9px; background: #1f1f1f; border: 1px solid var(--line); border-radius: var(--radius-control); font-size: var(--text-xs); }
-#font-check-list span:last-child { color: var(--muted); font-family: var(--mono-font); }
 #export-merge-row, #export-batch-row { display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: #1f1f1f; cursor: pointer; }
 #export-merge-row input, #export-batch-row input { margin-top: 2px; }
 #export-merge-row .settings-text, #export-batch-row .settings-text { display: grid; gap: 2px; }

@@ -566,8 +566,6 @@ export function moveCuesToTrack(project, source, destination, cues) {
     }
   }
   source.cues = source.cues.filter(cue => !moving.has(cue.id))
-  const colocated = new Set(destination.cues.map(cue => cue.id))
-  project.links = project.links.filter(pair => !pair.every(id => colocated.has(id)))
 }
 
 export function renderAss(track, styles, adjustment, fade = false) {

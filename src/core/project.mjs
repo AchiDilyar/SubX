@@ -19,7 +19,7 @@ export function addTopTrack(tracks, cues = []) {
 }
 
 export function createProject() {
-  return { version: 1, media: null, tracks: [], links: [], bindings: [], styles: [], markers: [] }
+  return { version: 1, media: null, tracks: [], links: [], styles: [], markers: [] }
 }
 
 // 纯色空白视频：不依赖真实文件，预览由渲染进程画，合成时用 FFmpeg lavfi 生成画面。
@@ -130,8 +130,7 @@ export function validateProject(project) {
   const styleIds = new Set()
   const ids = new Set()
   const tracks = new Set()
-  const linked = new Set()
-  const cueTracks = new Map()
+  const linked = new Map()
   for (const track of project.tracks) {
     if (!track || typeof track.id !== 'string' || tracks.has(track.id) ||
         typeof track.name !== 'string' || typeof track.visible !== 'boolean' || !Array.isArray(track.cues) ||
@@ -161,7 +160,6 @@ export function validateProject(project) {
       if (cue.scriptLine !== undefined && typeof cue.scriptLine !== 'string') throw new Error('项目中的文稿关联无效')
       if (cue.ass) sourceRows.add(cue.ass.line)
       ids.add(cue.id)
-      cueTracks.set(cue.id, track.id)
     }
   }
   const styleNames = new Set()
@@ -186,18 +184,29 @@ export function validateProject(project) {
       }
     }
   }
-  for (const pair of project.links) {
-    if (!Array.isArray(pair) || pair.length !== 2 || pair.some(id => !ids.has(id) || linked.has(id)) ||
-        cueTracks.get(pair[0]) === cueTracks.get(pair[1])) {
+  for (const group of project.links) {
+    if (!Array.isArray(group) || group.length < 2 || new Set(group).size !== group.length ||
+        group.some(id => !ids.has(id) || linked.has(id))) {
       throw new Error('项目中的字幕链接无效')
     }
-    pair.forEach(id => linked.add(id))
+    group.forEach(id => linked.set(id, group))
+  }
+  if (project.linkExportPairs !== undefined) {
+    const paired = new Set()
+    if (!Array.isArray(project.linkExportPairs)) throw new Error('项目中的字幕导出配对无效')
+    for (const pair of project.linkExportPairs) {
+      if (!Array.isArray(pair) || pair.length !== 2 || pair[0] === pair[1] || !linked.has(pair[0]) ||
+          linked.get(pair[0]) !== linked.get(pair[1]) || pair.some(id => paired.has(id))) {
+        throw new Error('项目中的字幕导出配对无效')
+      }
+      pair.forEach(id => paired.add(id))
+    }
   }
   const bindings = project.bindings ?? []
   if (!Array.isArray(bindings)) throw new Error('项目中的字幕绑定无效')
   const bound = new Set()
   for (const group of bindings) {
-    if (!Array.isArray(group) || group.length < 2 || group.some(id => !ids.has(id) || bound.has(id))) {
+    if (!Array.isArray(group) || group.length < 2 || new Set(group).size !== group.length || group.some(id => !ids.has(id) || bound.has(id))) {
       throw new Error('项目中的字幕绑定无效')
     }
     group.forEach(id => bound.add(id))
@@ -227,13 +236,45 @@ export function removeCue(project, id) {
   const track = project.tracks.find(item => item.cues.some(cue => cue.id === id))
   if (!track) return false
   track.cues = track.cues.filter(cue => cue.id !== id)
-  project.links = project.links.filter(pair => !pair.includes(id))
-  project.bindings = (project.bindings ?? []).map(group => group.filter(cueId => cueId !== id)).filter(group => group.length > 1)
+  removeLinkMembers(project, new Set([id]))
   return true
 }
 
 export function linkedIds(project, id) {
-  return project.links.find(pair => pair.includes(id)) ?? [id]
+  return project.links.find(group => group.includes(id)) ?? [id]
+}
+
+export function linkCues(project, ids) {
+  const members = new Set(ids)
+  const untouched = project.links.filter(group => {
+    if (!group.some(id => members.has(id))) return true
+    for (const id of group) members.add(id)
+    return false
+  })
+  if (members.size >= 2) untouched.push([...members])
+  project.links = untouched
+}
+
+export function normalizeProjectLinks(project) {
+  if (project.bindings?.length) {
+    const oldPairs = project.links.filter(group => group.length === 2)
+    for (const group of project.bindings) linkCues(project, group)
+    // 旧绑定可能把多对双语字幕合成一组，保留这些字幕原有的导出配对。
+    const grouped = new Set(project.links.filter(group => group.length > 2).flat())
+    const known = project.linkExportPairs ?? []
+    const paired = new Set(known.flat())
+    const migrated = oldPairs.filter(pair => grouped.has(pair[0]) && pair.every(id => !paired.has(id)))
+    if (migrated.length) project.linkExportPairs = [...known, ...migrated]
+  }
+  delete project.bindings
+}
+
+export function removeLinkMembers(project, ids) {
+  project.links = project.links.map(group => group.filter(id => !ids.has(id))).filter(group => group.length >= 2)
+  if (project.linkExportPairs) {
+    project.linkExportPairs = project.linkExportPairs.filter(pair => pair.every(id => !ids.has(id)))
+    if (!project.linkExportPairs.length) delete project.linkExportPairs
+  }
 }
 
 export function moveDelta(cues, requested) {

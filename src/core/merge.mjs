@@ -5,19 +5,35 @@ import { assSafeCueText, plainCueText, renderAss } from './ass.mjs'
 import { writeSrt } from './srt.mjs'
 import { writeVtt } from './vtt.mjs'
 
+function* mergePairIds(project, upperIds, lowerIds) {
+  const used = new Set()
+  for (const [first, second] of project.linkExportPairs ?? []) {
+    if (upperIds.has(first) && lowerIds.has(second)) yield [first, second]
+    else if (upperIds.has(second) && lowerIds.has(first)) yield [second, first]
+    else continue
+    used.add(first)
+    used.add(second)
+  }
+  for (const group of project.links ?? []) {
+    const upper = group.filter(id => upperIds.has(id))
+    const lower = group.filter(id => lowerIds.has(id))
+    if (upper.length === 1 && lower.length === 1 && !used.has(upper[0]) && !used.has(lower[0])) {
+      yield [upper[0], lower[0]]
+    }
+  }
+}
+
 export function findMergePartner(project, track) {
   if (!track) return null
   const ids = new Set(track.cues.map(cue => cue.id))
-  const counts = new Map()
-  for (const pair of project.links ?? []) {
-    if (!Array.isArray(pair) || pair.length !== 2) continue
-    const otherId = ids.has(pair[0]) ? pair[1] : ids.has(pair[1]) ? pair[0] : null
-    if (!otherId || ids.has(otherId)) continue
-    const owner = project.tracks.find(item => item.id !== track.id && item.cues.some(cue => cue.id === otherId))
-    if (owner) counts.set(owner.id, (counts.get(owner.id) ?? 0) + 1)
+  let best = null
+  for (const partner of project.tracks) {
+    if (partner === track || !partner.cues.length) continue
+    const partnerIds = new Set(partner.cues.map(cue => cue.id))
+    const count = [...mergePairIds(project, ids, partnerIds)].length
+    if (count > (best?.count ?? 0)) best = { partner, count }
   }
-  const best = [...counts].sort((left, right) => right[1] - left[1])[0]
-  return best ? { partner: project.tracks.find(item => item.id === best[0]), count: best[1] } : null
+  return best
 }
 
 function mergeText(upper, lower) {
@@ -41,14 +57,10 @@ export function mergeTracks(project, current, partner, { textMode = 'raw' } = {}
   const lowerById = new Map(lower.cues.map(cue => [cue.id, cue]))
   const pairs = []
   const used = new Set()
-  for (const pair of project.links ?? []) {
-    if (!Array.isArray(pair) || pair.length !== 2) continue
-    const upperCue = upperById.get(pair[0]) ?? upperById.get(pair[1])
-    const lowerCue = lowerById.get(pair[0]) ?? lowerById.get(pair[1])
-    if (!upperCue || !lowerCue) continue
-    pairs.push({ upper: upperCue, lower: lowerCue })
-    used.add(upperCue.id)
-    used.add(lowerCue.id)
+  for (const [upperId, lowerId] of mergePairIds(project, upperById, lowerById)) {
+    pairs.push({ upper: upperById.get(upperId), lower: lowerById.get(lowerId) })
+    used.add(upperId)
+    used.add(lowerId)
   }
   if (!pairs.length) throw new Error('当前轨道没有可合并的链接字幕')
   const cues = []

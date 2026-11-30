@@ -1,14 +1,11 @@
 import { renderAss } from '../core/ass.mjs'
-
-function fontKey(name = '') {
-  return name.trim().replace(/^@/, '').normalize('NFC').toLowerCase()
-}
+import { fontFaceNames, normalizeFontName } from '../core/fonts.mjs'
 
 function requestedFonts(content) {
   const names = new Set()
-  for (const [, name] of content.matchAll(/^Style: [^,]*,([^,]*)/gm)) names.add(fontKey(name))
+  for (const [, name] of content.matchAll(/^Style: [^,]*,([^,]*)/gm)) names.add(normalizeFontName(name))
   for (const [, block] of content.matchAll(/(?<!\\)\{([^{}]*)\}/g)) {
-    for (const [, name] of block.matchAll(/\\fn([^\\)}]+)/gi)) names.add(fontKey(name))
+    for (const [, name] of block.matchAll(/\\fn([^\\)}]+)/gi)) names.add(normalizeFontName(name))
   }
   names.delete('')
   return [...names].sort()
@@ -26,7 +23,7 @@ export function createAssPreview(host, reportFailure, redraw) {
   async function loadFonts(names) {
     const requested = new Set(names)
     const matches = (await readLocalFontFaces()).filter(face =>
-      [face.family, face.fullName, face.postscriptName].some(name => requested.has(fontKey(name))))
+      fontFaceNames(face).some(name => requested.has(normalizeFontName(name))))
     const blobs = await Promise.all(matches.map(face => {
       if (!faceData.has(face)) faceData.set(face, face.blob().catch(() => null))
       return faceData.get(face)

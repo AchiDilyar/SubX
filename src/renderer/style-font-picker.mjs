@@ -1,9 +1,13 @@
+import { BUNDLED_SUBTITLE_FONT, fontFaceNames } from '../core/fonts.mjs'
+
 const searchKey = value => value.normalize('NFKC').toLowerCase().trim()
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
-const bundledFont = 'Noto Sans SC'
 
-export function previewFontFamily(element, name) {
-  element.style.fontFamily = name ? '"' + name.replace(/["\\]/g, '\\$&') + '"' : ''
+export function previewFontFamily(element, name, useDefaultFallback = false) {
+  const family = name ? '"' + name.replace(/["\\]/g, '\\$&') + '"' : ''
+  const fallback = '"' + BUNDLED_SUBTITLE_FONT + '"'
+  element.style.fontFamily = useDefaultFallback && name !== BUNDLED_SUBTITLE_FONT
+    ? [family, fallback].filter(Boolean).join(', ') : family
 }
 
 async function readCatalog(readFaces, installedFamilies) {
@@ -18,11 +22,11 @@ async function readCatalog(readFaces, installedFamilies) {
     }
   }
   const faces = await readFaces()
-  for (const face of faces) add(face.family, [face.fullName, face.postscriptName])
+  for (const face of faces) add(face.family, fontFaceNames(face))
   if (!faces.length) {
     for (const family of await installedFamilies()) add(family)
   }
-  add(bundledFont)
+  add(BUNDLED_SUBTITLE_FONT)
   return [...families.values()].sort((left, right) => collator.compare(left.family, right.family))
 }
 
@@ -151,7 +155,7 @@ export function createStyleFontPicker(panel, placePopover, readFaces, installedF
         opening.entries = await catalog
       } catch {
         catalog = undefined
-        opening.entries = [{ family: bundledFont, aliases: [] }]
+        opening.entries = [{ family: BUNDLED_SUBTITLE_FONT, aliases: [] }]
         opening.error = '无法读取系统字体'
       }
       if (session === opening) render()

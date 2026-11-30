@@ -1,13 +1,13 @@
 import { createStyleColorPicker } from './style-color-picker.mjs'
 import { createStyleFontPicker, previewFontFamily } from './style-font-picker.mjs'
-import { createProject, createSolidMedia, createTrack, addTopTrack, isSolidMedia, trackIndex, cueTiming, findCue, linkedIds, moveDelta, normalizeStyleNames, removeCue, shiftTiming, trimDelta, clampShiftDelta } from '../core/project.mjs'
+import { createProject, createSolidMedia, createTrack, addTopTrack, isSolidMedia, trackIndex, cueTiming, findCue, linkedIds, linkCues, moveDelta, normalizeProjectLinks, normalizeStyleNames, removeCue, removeLinkMembers, shiftTiming, trimDelta, clampShiftDelta } from '../core/project.mjs'
 import { alignCue, frameBoundaries, nearestBoundary } from '../core/frame-grid.mjs'
 import { inspectSrt, printTime, readTime, writeSrt } from '../core/srt.mjs'
 import { assStyleResetCues, assTextCues, captureCue, pasteCue, groupAssLayers, importAssLayers, moveCuesToTrack, fallbackAssStyle, field, newStyle, readAss, renameAssStyleReset, setField, writeAss } from '../core/ass.mjs'
 import { findMergePartner, mergedExportText, mergeTracks } from '../core/merge.mjs'
 import { TEXT_TOOL_LABELS, transformCueTexts } from '../core/text-tools.mjs'
 import { clampBatchShift, styleUsageCount, uniqueStyleIds } from '../core/batch-edit.mjs'
-import { fontCheckSummary, missingStyleFonts } from '../core/fonts.mjs'
+import { availableFontNames, fontFaceNames, isMissingFont } from '../core/fonts.mjs'
 import { formatTimecode } from '../core/timecode.mjs'
 import { inspectVtt, writeVtt } from '../core/vtt.mjs'
 import { findTextMatches, replaceTextAt, replaceTextMatches } from '../core/text.mjs'
@@ -49,8 +49,6 @@ let toolMode = 'select'
 let waveformMode = 'symmetric'
 let clipboard
 let selectedStyle
-let linkStart
-let linkMode = false
 let snapping = true
 // 拖动播放头时命中的字幕块边缘，用于显示吸附参考线。
 let playheadSnapTime
@@ -195,10 +193,9 @@ const trackFor = id => project.tracks.find(track => track.cues.some(cue => cue.i
 const track = () => project.tracks.find(track => track.id === currentTrack)
 const trackLabel = track => 'S' + trackIndex(project.tracks, track)
 const styleFor = id => project.styles.find(style => style.id === id)
-const bindingGroupOf = id => (project.bindings ?? []).find(group => group.includes(id))
-function expandBindings(ids) {
+function expandLinks(ids) {
   const result = new Set(ids)
-  for (const id of ids) for (const member of bindingGroupOf(id) ?? []) result.add(member)
+  for (const id of ids) for (const member of linkedIds(project, id)) result.add(member)
   return result
 }
 const styleName = style => field(style.fields, 'Name').trim()
@@ -460,6 +457,7 @@ action('menu-shortcuts', () => $('shortcuts-dialog').showModal())
 action('menu-homepage', () => app.openExternal('https://github.com/AchiDilyar/SubX'))
 
 function edit(change) {
+  if (punch) finishPunch()
   const before = { project: structuredClone(project), revision }
   before.bytes = projectBytes(before.project)
   change()
@@ -474,6 +472,7 @@ function edit(change) {
 }
 
 function restore(source, destination) {
+  if (punch) finishPunch()
   endDrag(drag?.pointer, false)
   if (!source.length) return
   const media = project.media
@@ -505,7 +504,6 @@ function ensureSelection() {
   if (!styleFor(selectedStyle)) selectedStyle = undefined
   for (const id of cueDrafts.keys()) if (!findCue(project, id)) cueDrafts.delete(id)
   for (const id of styleDrafts.keys()) if (!styleFor(id)) styleDrafts.delete(id)
-  linkStart = undefined
 }
 
 function reset(next, media, documentHandle = null, { showStart = false } = {}) {
@@ -522,7 +520,8 @@ function reset(next, media, documentHandle = null, { showStart = false } = {}) {
   projectDocument = documentHandle
   cueDrafts.clear()
   styleDrafts.clear()
-  project = { styles: [], bindings: [], ...next }
+  project = { styles: [], ...next }
+  normalizeProjectLinks(project)
   normalizeStyleNames(project)
   punch = null
   scriptIndex = project.script ? nextScriptIndex(0) : 0
@@ -745,7 +744,7 @@ function updatePreview() {
     else if (group === 1) node.style.top = 'calc(50% + ' + row * size * 1.24 + 'px)'
     else node.style.bottom = (style ? Math.max(0, Number(property('MarginV')) * scale) : frame.clientHeight * 0.055) + row * size * 1.24 + 'px'
     if (style) {
-      previewFontFamily(node, property('Fontname'))
+      previewFontFamily(node, property('Fontname'), true)
       node.style.color = cssAssColor(property('PrimaryColour'))
       node.style.webkitTextStroke = Math.max(0, Number(property('Outline')) || 0) * scale + 'px ' + cssAssColor(property('OutlineColour'))
       const shadow = Math.max(0, Number(property('Shadow')) || 0) * scale
@@ -1240,7 +1239,8 @@ function renderViewport() {
   updatePlayhead()
   const { contentWidth } = timelineView()
   const trackData = $('track-data')
-  const timelineTool = linkMode ? 'select' : toolMode
+  const linkedCueIds = new Set(project.links.flat())
+  const timelineTool = toolMode
   trackData.dataset.timelineTool = timelineTool
   const splitGrid = timelineTool === 'split' ? editingBoundaries() : null
   trackData.style.width = contentWidth + 'px'
@@ -1262,7 +1262,6 @@ function renderViewport() {
   }
   renderRuler(visibleStart, visibleEnd, timeLimit, trackData, rulerOverlaps)
   drawWaveform(usable)
-  const paired = new Set(selected ? linkedIds(project, selected) : [])
   const overlaps = dragOverlapIds(drag)
   $('drag-overlap').hidden = !overlaps?.size
   for (const row of rows) {
@@ -1282,7 +1281,7 @@ function renderViewport() {
     for (const cue of row.ordered) {
       if (cue.start > visibleEnd && !drag) break
       const { start, end } = cueTiming(cue, drag)
-      if (cue.id !== selected && cue.id !== linkStart && !drag &&
+      if (cue.id !== selected && !drag &&
           (start > visibleEnd || end < visibleStart)) continue
       retained.add(cue.id)
       let block = row.buttons.get(cue.id)
@@ -1292,12 +1291,12 @@ function renderViewport() {
         block.dataset.cueId = cue.id
         block.addEventListener('pointerdown', event => startDrag(event, row.track, cue))
         block.addEventListener('pointermove', event => {
-          if (toolMode === 'split' && !linkMode) {
+          if (toolMode === 'split') {
             const at = cuePointerTime(event, cue)
             razorSnapTime = !row.track.locked && block.classList.contains('splittable') ? razorSnap(cue, at) : undefined
             updateSnapGuide()
           }
-          const edge = !linkMode && (drag ? drag.edge : cueEdge(event, cue))
+          const edge = drag ? drag.edge : cueEdge(event, cue)
           block.classList.toggle('trim-edge', Boolean(edge))
           block.classList.toggle('trim-start', edge === 'start')
           block.classList.toggle('trim-end', edge === 'end')
@@ -1315,7 +1314,7 @@ function renderViewport() {
         })
         block.addEventListener('dblclick', () => openCueEditor(row.track, cue))
         block.addEventListener('keydown', event => {
-          if (event.key !== 'Enter' || linkMode || event.isComposing || event.keyCode === 229 ||
+          if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 ||
               event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
           event.preventDefault()
           if (!event.repeat) openCueEditor(row.track, cue)
@@ -1326,7 +1325,7 @@ function renderViewport() {
         else row.lane.append(block)
       }
       const displayText = row.track.ass || cue.assText ? cue.text.replace(/\{[^}]*\}/g, '') : cue.text
-      const linked = linkedIds(project, cue.id).length === 2
+      const linked = linkedCueIds.has(cue.id)
       const label = displayText.replace(/\n/g, ' / ')
       if (block.textContent !== label || Boolean(block.querySelector('svg use[href="#i-link"]')) !== linked) {
         block.replaceChildren(...(linked ? [icon('link'), label] : [label]))
@@ -1336,10 +1335,9 @@ function renderViewport() {
       block.title = displayText
       block.setAttribute('aria-label', displayText || '空字幕块')
       block.dataset.range = printTime(start, '.') + ' – ' + printTime(end, '.')
-      const isSelected = cue.id === selected || cue.id === linkStart || selectedCues.has(cue.id)
+      const isSelected = cue.id === selected || selectedCues.has(cue.id)
       block.classList.toggle('selected', isSelected)
       block.setAttribute('aria-pressed', String(isSelected))
-      block.classList.toggle('paired', paired.has(cue.id) && cue.id !== selected)
       block.classList.toggle('locked', Boolean(row.track.locked))
       const splitPosition = splitGrid && !row.track.locked && cue.end - cue.start >= 3
         ? cueSplitPoint(cue, (cue.start + cue.end) / 2, splitGrid).position
@@ -1347,13 +1345,6 @@ function renderViewport() {
       block.classList.toggle('splittable', splitPosition > cue.start && splitPosition < cue.end)
       block.classList.toggle('drag-overlap', overlaps?.has(cue.id) ?? false)
       block.classList.toggle('dense', dense)
-      const bound = Boolean(bindingGroupOf(cue.id))
-      block.classList.toggle('bound', bound)
-      let bindingDot = block.querySelector('.cue-binding-dot')
-      if (bound && !bindingDot) {
-        bindingDot = element('span', 'cue-binding-dot')
-        block.append(bindingDot)
-      } else if (!bound && bindingDot) bindingDot.remove()
       block.style.left = width(start) + 'px'
       block.style.top = row.laneById.get(cue.id) * (CUE_HEIGHT + CUE_LANE_GAP) + CUE_LANE_PADDING + 'px'
       block.style.height = CUE_HEIGHT + 'px'
@@ -1445,7 +1436,6 @@ function toggleTrackLock(owner) {
   if (owner.locked) {
     if (selected && trackFor(selected)?.id === owner.id) selected = undefined
     selectedCues.clear()
-    if (linkStart && trackFor(linkStart)?.id === owner.id) linkStart = undefined
     if (editorOpen() && trackFor(editorCue)?.id === owner.id) closeCueEditor(false)
   }
   render()
@@ -1466,33 +1456,8 @@ function pick(track, cue, keepGroup = false) {
   if (!keepGroup) selectedCues.clear()
   selected = cue.id
   currentTrack = track.id
-  if (!linkMode && bindingGroupOf(cue.id)) {
-    selectedCues = expandBindings(new Set([...selectedCues, cue.id]))
-  }
-  if (linkMode) {
-    if (linkStart === cue.id || !linkStart && linkedIds(project, cue.id).length > 1) {
-      if (linkedIds(project, cue.id).length > 1) {
-        edit(() => { project.links = project.links.filter(pair => !pair.includes(cue.id)) })
-        status('已解除链接')
-      } else {
-        status('已取消配对')
-      }
-      linkStart = undefined
-    } else if (!linkStart) {
-      linkStart = cue.id
-      status('选择另一条轨道上的字幕以建立链接')
-    } else if (trackFor(linkStart)?.id === track.id) {
-      status('请选择另一条轨道上的字幕')
-    } else if (linkedIds(project, cue.id).length > 1) {
-      status('此字幕已有链接，请先解除链接')
-    } else {
-      edit(() => { project.links.push([linkStart, cue.id]) })
-      linkStart = undefined
-      status('已建立链接')
-    }
-    render()
-    return
-  }
+  const members = linkedIds(project, cue.id)
+  if (members.length > 1) selectedCues = new Set([...selectedCues, ...members])
   refreshTrackControls()
   renderCueForm()
   updateProjectTitle()
@@ -1525,7 +1490,7 @@ function trimLimits(cues, edge) {
 
 function startDrag(event, track, cue) {
   if (event.button !== 0 || drag || rangePress || switchingProject) return
-  if (!linkMode && isRangeTool()) {
+  if (isRangeTool()) {
     beginRangePress(event, track, cue)
     return
   }
@@ -1533,7 +1498,7 @@ function startDrag(event, track, cue) {
     status('轨道已锁定，解锁后可编辑')
     return
   }
-  if (toolMode === 'split' && !linkMode) {
+  if (toolMode === 'split') {
     event.preventDefault()
     const at = cuePointerTime(event, cue)
     const snapped = razorSnap(cue, at)
@@ -1542,24 +1507,22 @@ function startDrag(event, track, cue) {
     splitCueAt(track, cue, snapped ?? at)
     return
   }
-  if (!linkMode) event.preventDefault()
+  event.preventDefault()
   beginCueDrag(event, track, cue)
 }
 
 function beginCueDrag(event, track, cue, skipLocked = false) {
   const edge = cueEdge(event, cue)
   // 多选时移动和裁剪都作用到全部选中块；裁剪时每块按同一个位移调整同一条边。
-  const keepGroup = !linkMode && selectedCues.size > 1 && selectedCues.has(cue.id)
+  const keepGroup = selectedCues.size > 1 && selectedCues.has(cue.id)
   pick(track, cue, keepGroup)
-  if (linkMode) return
-  // 绑定组在 pick 时已经展开进 selectedCues：直接拖任意一个绑定块也要整组移动。
-  const group = !linkMode && selectedCues.size > 1 && selectedCues.has(cue.id)
+  // 链接组在 pick 时展开，拖动其中一个字幕块会一起移动。
+  const group = selectedCues.size > 1 && selectedCues.has(cue.id)
   const movingIds = new Set(group ? selectedCues : [cue.id])
   const ids = new Set(movingIds)
-  if (!edge) {
-    for (const [left, right] of project.links) {
-      if (ids.has(left) || ids.has(right)) { ids.add(left); ids.add(right) }
-    }
+  if (!skipLocked && [...ids].some(id => trackFor(id)?.locked)) {
+    status('链接字幕所在轨道已锁定')
+    return
   }
   if (skipLocked) {
     for (const id of ids) if (trackFor(id)?.locked) ids.delete(id)
@@ -1739,7 +1702,7 @@ function endDrag(pointer, commit) {
         selectedCues.clear()
       }
     })
-    const message = destination ? '已移动到 ' + trackLabel(destination.track) : edge ? (cues.length > 1 ? '已调整 ' + cues.length + ' 条字幕边界' : '已调整字幕边界') : '已移动' + (adjustment.group ? '成组字幕' : cues.length > 1 ? '链接字幕' : '字幕')
+    const message = destination ? '已移动到 ' + trackLabel(destination.track) : edge ? (cues.length > 1 ? '已调整 ' + cues.length + ' 条字幕边界' : '已调整字幕边界') : '已移动' + (cues.length > 1 ? (cues.some(cue => linkedIds(project, cue.id).length > 1) ? '链接字幕' : '成组字幕') : '字幕')
     status(message + (overlaps?.size ? ' · 同轨字幕重叠' : ''))
   } else {
     renderViewport()
@@ -1911,12 +1874,11 @@ function updateCueMeta(cue, values = {}) {
   const end = Number.isSafeInteger(values.end) ? values.end : cue.end
   const duration = Math.max(0, end - start)
   const owner = trackFor(cue.id)
-  const linked = (project.links ?? []).some(pair => pair.includes(cue.id))
-  const bound = Boolean(bindingGroupOf(cue.id))
+  const linked = linkedIds(project, cue.id).length > 1
   $('cue-meta-track').textContent = owner ? trackLabel(owner) : '—'
   $('cue-meta-duration').textContent = (duration / 1000).toFixed(2) + ' 秒'
-  $('cue-meta-link').textContent = linked ? '已链接' : bound ? '成组' : '未链接'
-  $('cue-meta-link').classList.toggle('linked', linked || bound)
+  $('cue-meta-link').textContent = linked ? '已链接' : '未链接'
+  $('cue-meta-link').classList.toggle('linked', linked)
 }
 
 function renderCueForm() {
@@ -1977,6 +1939,13 @@ const styleColorPicker = createStyleColorPicker($('style-color-picker'), placePo
 const styleFontPicker = createStyleFontPicker($('style-font-picker'), placePopover, assPreview.readLocalFontFaces, () => app.installedFonts())
 new ResizeObserver(() => fitStylePreview?.()).observe($('style-editor'))
 
+let styleFontNames
+async function readStyleFontNames() {
+  const faces = await assPreview.readLocalFontFaces()
+  const names = faces.length ? faces.flatMap(fontFaceNames) : await app.installedFonts()
+  return names.length ? availableFontNames(names) : null
+}
+
 function styleFontControl(title, previous) {
   const wrapper = element('div', 'style-field')
   const button = element('button', 'picker-button style-font-button')
@@ -1991,9 +1960,18 @@ function styleFontControl(title, previous) {
   button.append(value)
   const sync = () => {
     value.textContent = input.value || '选择字体'
-    previewFontFamily(value, input.value)
-    button.title = input.value || title
+    const font = input.value
+    previewFontFamily(value, font, true)
+    button.title = font || title
     button.setAttribute('aria-label', title + '：' + value.textContent)
+    button.removeAttribute('aria-invalid')
+    styleFontNames ??= readStyleFontNames().catch(() => null)
+    void styleFontNames.then(names => {
+      if (!button.isConnected || input.value !== font || !isMissingFont(font, names)) return
+      button.setAttribute('aria-invalid', 'true')
+      button.title = font + '（字体缺失）'
+      button.setAttribute('aria-label', title + '：' + button.title)
+    })
   }
   function openPicker() {
     styleFontPicker.open(button, input.value, font => {
@@ -2143,7 +2121,7 @@ function applyStylePreview(style) {
   const size = Number(property('Fontsize')) || 36
   const shown = Math.max(12, Math.min(40, size))
   const ratio = Math.min(1, 40 / Math.max(12, size))
-  previewFontFamily(node, property('Fontname'))
+  previewFontFamily(node, property('Fontname'), true)
   node.style.fontSize = shown + 'px'
   node.style.color = cssAssColor(property('PrimaryColour'))
   const outline = Math.max(0, Number(property('Outline')) || 0) * ratio
@@ -2227,7 +2205,7 @@ function renderStyleList(projectChanged = false) {
       const alignment = Number(property('Alignment')) || 2
       preview.style.justifyContent = ['flex-start', 'center', 'flex-end'][(alignment - 1) % 3]
       preview.style.alignItems = ['flex-end', 'center', 'flex-start'][Math.floor((alignment - 1) / 3)]
-      previewFontFamily(text, property('Fontname'))
+      previewFontFamily(text, property('Fontname'), true)
       // 样例块只有 64 像素宽，字号上限压到 16 像素，避免大字号样式把文字裁掉。
       text.style.fontSize = Math.max(9, Math.min(16, (Number(property('Fontsize')) || 36) / 2.9)) + 'px'
       text.style.color = cssAssColor(property('PrimaryColour'))
@@ -2746,7 +2724,7 @@ function updateShiftPreview() {
   const shiftedIds = new Set(cues.map(({ cue }) => cue.id))
   const crossing = cues.some(({ cue }) => (project.links.find(pair => pair.includes(cue.id)) ?? [])
     .some(id => !shiftedIds.has(id)))
-  if (crossing) parts.push(' · 跨轨链接的对端不会移动')
+  if (crossing) parts.push(' · 范围外的链接字幕不会移动')
   parts.push(' · 最早起点 ' + printTime(earliest, '.'))
   $('shift-summary').textContent = parts.join('')
 }
@@ -3033,7 +3011,6 @@ function focusFindMatch(index) {
     return
   }
   // 查找定位是只读操作；先退出链接工具，避免 pick() 意外建立或解除链接。
-  if (linkMode) setLinkMode(false)
   pick(resolved.owner, resolved.cue)
   seek(resolved.cue.start)
   revealTimelinePosition(resolved.cue.start)
@@ -3239,24 +3216,26 @@ for (const [id, kind] of [
 $('text-scope').addEventListener('change', updateTextToolSummary)
 
 // —— 文稿打轴 ——
-const scriptDialog = $('script-dialog')
 function parseScriptText(text, bilingual) {
-  const rows = text.replace(/^\uFEFF/, '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const rows = text.replace(/^\uFEFF/, '').split(/\r\n?|\n/).map(line => line.trim())
   const lines = []
   if (bilingual) {
     for (let index = 0; index < rows.length; index += 2) {
-      lines.push({ id: crypto.randomUUID(), text: rows[index], second: rows[index + 1] ?? '' })
+      const first = rows[index]
+      const second = rows[index + 1] ?? ''
+      if (first || second) lines.push({ id: crypto.randomUUID(), text: first, second })
     }
   } else {
-    for (const row of rows) lines.push({ id: crypto.randomUUID(), text: row, second: null })
+    for (const row of rows.filter(Boolean)) lines.push({ id: crypto.randomUUID(), text: row, second: null })
   }
   return lines
 }
 function scriptCueMap() {
+  const activeLines = new Set(project.script?.lines.map(line => line.id))
   const map = new Map()
   for (const track of project.tracks) {
     for (const cue of track.cues) {
-      if (!cue.scriptLine) continue
+      if (!activeLines.has(cue.scriptLine)) continue
       const list = map.get(cue.scriptLine) ?? []
       list.push({ track, cue })
       map.set(cue.scriptLine, list)
@@ -3279,11 +3258,9 @@ function renderScriptPanel() {
   const progress = $('script-progress')
   if (!script?.lines.length) {
     progress.textContent = '未导入文稿'
-    $('script-hint').hidden = false
     list.replaceChildren()
     return
   }
-  $('script-hint').hidden = true
   const punched = scriptCueMap()
   progress.textContent = punched.size + ' / ' + script.lines.length + ' 行已打轴'
   const items = script.lines.map((line, index) => {
@@ -3293,7 +3270,10 @@ function renderScriptPanel() {
     const cues = punched.get(line.id) ?? []
     if (cues.length) item.classList.add('punched')
     const text = element('span', 'script-text', line.text)
-    if (script.bilingual) text.append(element('small', '', line.second || '（缺译文）'))
+    if (script.bilingual && line.second) {
+      if (line.text) text.append(icon('link'))
+      text.append(element('span', '', line.second))
+    }
     const time = cues.length ? printTime(cues[0].cue.start, '.') + ' – ' + printTime(cues[0].cue.end, '.') : ''
     item.append(element('span', 'script-index', String(index + 1)), text, element('span', 'script-time', time))
     item.addEventListener('click', () => {
@@ -3307,43 +3287,29 @@ function renderScriptPanel() {
   const current = list.querySelector('.script-line.current')
   if (current && $('script-tab').getAttribute('aria-selected') === 'true') current.scrollIntoView({ block: 'nearest' })
 }
-function openScriptDialog() {
-  if (projectBusy) return
-  $('script-form').reset()
-  $('script-order-label').hidden = true
-  $('script-dialog-error').hidden = true
-  scriptDialog.returnValue = 'cancel'
-  scriptDialog.showModal()
-}
-action('import-script', openScriptDialog)
-action('script-import', openScriptDialog)
-$('script-form').addEventListener('change', event => {
-  if (event.target.name === 'mode') $('script-order-label').hidden = event.target.value !== 'bilingual'
-})
-scriptDialog.addEventListener('close', () => {
-  if (scriptDialog.returnValue !== 'choose') return
-  const data = new FormData($('script-form'))
-  const bilingual = data.get('mode') === 'bilingual'
-  const order = bilingual && data.get('order') === 'reverse' ? 'reverse' : 'first'
-  void withProjectOperation(async () => {
+function importScript(bilingual) {
+  if (punch) finishPunch()
+  return withProjectOperation(async () => {
     const file = await app.chooseScript()
     if (!file) return
     const lines = parseScriptText(file.text, bilingual)
     if (!lines.length) throw new Error(file.name + ' 没有可用的文稿行。')
-    const missing = bilingual ? lines.filter(line => !line.second).length : 0
-    if (punch) finishPunch()
     edit(() => {
-      project.script = { bilingual, order, lines, tracks: {} }
+      project.script = { bilingual, lines, tracks: {} }
       scriptIndex = 0
     })
     switchTab('script')
     renderScriptPanel()
-    status('已导入 ' + lines.length + ' 行文稿' + (missing ? ' · ' + missing + ' 行缺译文' : ''))
+    status('已导入 ' + lines.length + (bilingual ? ' 组双语文稿' : ' 行文稿'))
   }).catch(error => status(errorText(error), 'error'))
-})
+}
+action('import-script', () => importScript(false))
+action('import-script-bilingual', () => importScript(true))
+action('script-import', () => importScript(false))
 action('script-tab', () => switchTab('script'))
 function playheadNow() {
-  return isSolid() && solidPlaying ? Math.round(solidElapsed()) : Math.round(time)
+  if (playbackPaused()) return Math.round(time)
+  return Math.round(isSolid() ? solidElapsed() : video.currentTime * 1000)
 }
 function punchAvailable() {
   return Boolean(project.script?.lines.length) && hasPicture() &&
@@ -3379,20 +3345,29 @@ function beginPunch(key) {
     return
   }
   const line = project.script.lines[scriptIndex]
-  const order = project.script.order === 'reverse' ? 'reverse' : 'first'
+  const original = scriptCueMap().get(line.id) ?? []
+  const destinations = project.script.tracks ?? {}
+  const reverse = Boolean(line.text && line.second) && project.script.order === 'reverse'
+  const firstText = reverse ? line.second : line.text
+  const secondText = project.script.bilingual ? (reverse ? line.text : line.second) : ''
+  if (original.some(({ track }) => track.locked) ||
+      project.tracks.some(track => track.locked && ((firstText && track.id === destinations.first) ||
+        (secondText && track.id === destinations.second)))) {
+    status('文稿轨道已锁定，解锁后可打轴')
+    return
+  }
+  if (!firstText && !secondText) return
   const created = { cueIds: [] }
   edit(() => {
-    for (const { cue } of scriptCueMap().get(line.id) ?? []) removeCue(project, cue.id)
+    for (const { cue } of original) removeCue(project, cue.id)
     const { first, second } = ensureScriptTracks()
-    const topCue = { id: crypto.randomUUID(), start, end: start + 1, text: order === 'reverse' ? line.second : line.text, scriptLine: line.id }
-    first.cues.push(topCue)
-    created.cueIds.push(topCue.id)
-    if (project.script.bilingual && second) {
-      const bottomCue = { id: crypto.randomUUID(), start, end: start + 1, text: order === 'reverse' ? line.text : line.second, scriptLine: line.id }
-      second.cues.push(bottomCue)
-      project.links.push([topCue.id, bottomCue.id])
-      created.cueIds.push(bottomCue.id)
+    for (const [track, text] of [[first, firstText], [second, secondText]]) {
+      if (!track || !text) continue
+      const cue = { id: crypto.randomUUID(), start, end: start + 1, text, scriptLine: line.id }
+      track.cues.push(cue)
+      created.cueIds.push(cue.id)
     }
+    if (created.cueIds.length === 2) linkCues(project, created.cueIds)
     created.lineIndex = scriptIndex
   })
   punch = { key, lineIndex: created.lineIndex, start, cueIds: created.cueIds }
@@ -3446,7 +3421,7 @@ function cancelPunch() {
   scheduleAutosave()
 }
 window.addEventListener('keyup', event => {
-  if (punch && event.key === punch.key) finishPunch()
+  if (punch && event.key.toLowerCase() === punch.key) finishPunch()
 })
 window.addEventListener('blur', () => { if (punch) finishPunch() })
 function updateProjectTitle() {
@@ -3461,7 +3436,7 @@ async function withProjectOperation(callback) {
   if (projectBusy) return
   projectBusy = true
   const controls = ['new-project', 'open-project', 'close-project', 'recent-projects', 'save-project',
-    'save-project-as', 'open-media', 'blank-video', 'import-subtitles', 'import-script', 'script-import',
+    'save-project-as', 'open-media', 'blank-video', 'import-subtitles', 'import-script', 'import-script-bilingual', 'script-import',
     'start-new-project', 'start-open-project']
   for (const id of controls) $(id).disabled = true
   try {
@@ -3634,6 +3609,7 @@ action('recent-projects', () => withProjectOperation(async () => {
   dialog.showModal()
 }))
 async function writeCurrentProject(saveAs) {
+  if (punch) finishPunch()
   if (hasPendingForm()) {
     status('请先应用字幕修改或保存样式，再保存项目。')
     return false
@@ -3740,7 +3716,6 @@ function applyPendingEditorDraft() {
   const cue = findCue(project, draft.cueId)
   const owner = cue && trackFor(cue.id)
   if (!cue || !owner || owner.locked) return
-  if (linkMode) setLinkMode(false)
   pick(owner, cue)
   openCueEditor(owner, cue)
   if (editorOpen()) {
@@ -4127,7 +4102,6 @@ action('add-cue', () => {
     return
   }
   pausePlayback()
-  if (linkMode) setLinkMode(false)
   edit(() => {
     let target = track()
     if (!target) {
@@ -4182,7 +4156,7 @@ function positionCueEditor() {
 }
 
 function openCueEditor(owner, cue) {
-  if (switchingProject || linkMode || drag || editorOpen()) return
+  if (switchingProject || drag || editorOpen()) return
   if (trackFor(cue.id)?.locked) {
     status('轨道已锁定，解锁后可编辑正文')
     return
@@ -4274,7 +4248,6 @@ function deleteSelectedCue(id = selected) {
       if (selected === cueId) selected = undefined
     }
     selectedCues.clear()
-    linkStart = undefined
   })
   status(deletable.length > 1 ? '已删除 ' + deletable.length + ' 条字幕，可撤销' : '已删除字幕，可撤销')
 }
@@ -4308,7 +4281,6 @@ function pasteTimelineCue() {
     status('轨道已锁定，解锁后可粘贴')
     return
   }
-  if (linkMode) setLinkMode(false)
   pausePlayback()
   const at = Math.round(playheadPosition())
   const created = []
@@ -4332,7 +4304,6 @@ function pasteTimelineCue() {
 
 function selectTrackCues(owner = track()) {
   if (!owner?.cues.length || owner.locked) return
-  if (linkMode) setLinkMode(false)
   currentTrack = owner.id
   selectedCues = new Set(owner.cues.map(cue => cue.id))
   selected = undefined
@@ -4349,8 +4320,7 @@ const cueStyleMenu = $('cue-style-menu')
 function selectAllCues() {
   const ids = project.tracks.flatMap(track => track.cues.map(cue => cue.id))
   if (!ids.length) { status('当前项目没有字幕块'); return }
-  if (linkMode) setLinkMode(false)
-  selectedCues = expandBindings(new Set(ids))
+  selectedCues = expandLinks(new Set(ids))
   selected = undefined
   refreshTrackControls()
   renderCueForm()
@@ -4371,8 +4341,7 @@ function selectCuesAroundPlayhead(where) {
     status(where === 'before' ? '播放头之前没有字幕块' : '播放头之后没有字幕块')
     return
   }
-  if (linkMode) setLinkMode(false)
-  selectedCues = expandBindings(new Set(ids))
+  selectedCues = expandLinks(new Set(ids))
   selected = undefined
   refreshTrackControls()
   renderCueForm()
@@ -4395,21 +4364,21 @@ function clearSelectedCueText() {
   status(ids.length > 1 ? '已清空 ' + ids.length + ' 条字幕正文' : '已清空字幕正文')
 }
 
-function toggleCueBinding() {
-  const ids = selectedCueIds()
-  if (ids.length < 2) return
-  const group = bindingGroupOf(ids[0])
-  if (group && ids.every(id => group.includes(id))) {
-    edit(() => { project.bindings = (project.bindings ?? []).filter(item => item !== group) })
-    status('已解除绑定')
-    return
+function changeCueLinks(ids, group) {
+  if (group) {
+    edit(() => {
+      removeLinkMembers(project, new Set(group))
+      selectedCues = new Set(selected ? [selected] : [])
+    })
+    status('已解除链接')
+  } else {
+    if (ids.length < 2) return
+    const members = [...expandLinks(new Set(ids))]
+    if (members.some(id => trackFor(id)?.locked)) return
+    selectedCues = new Set(members)
+    edit(() => linkCues(project, members))
+    status('已链接 ' + members.length + ' 个字幕块')
   }
-  selectedCues = new Set(ids)
-  edit(() => {
-    project.bindings = (project.bindings ?? []).filter(item => !item.some(id => ids.includes(id)))
-    project.bindings.push([...ids])
-  })
-  status('已绑定 ' + ids.length + ' 条字幕块')
 }
 
 function showCueStyleMenu(anchor) {
@@ -4463,9 +4432,9 @@ scroll.addEventListener('contextmenu', event => {
   const cue = owner?.cues.find(cue => cue.id === block.dataset.cueId)
   if (cue && selected !== cue.id && !selectedCues.has(cue.id)) pick(owner, cue)
   const ids = cue ? selectedCueIds() : []
-  const locked = ids.some(id => trackFor(id)?.locked)
-  const group = cue ? bindingGroupOf(cue.id) : undefined
-  const bound = Boolean(group) && ids.length >= 2 && ids.every(id => group.includes(id))
+  const locked = Boolean(owner?.locked) || ids.some(id => trackFor(id)?.locked)
+  const members = cue ? linkedIds(project, cue.id) : []
+  const unlink = members.length > 1 && ids.every(id => members.includes(id))
   timelineMenu.setAttribute('aria-label', headingTrack ? '轨道操作' : cue ? '字幕块操作' : '时间轴操作')
   const selectTrackLabel = '全选当前轨道字幕块'
   const commands = headingTrack ? [
@@ -4478,8 +4447,8 @@ scroll.addEventListener('contextmenu', event => {
     ['close', '清空', clearSelectedCueText, locked],
     ['copy', '复制', copySelection, locked],
     ['trash', '删除', () => deleteSelectedCue(), locked],
-    ['link', bound ? '解除绑定' : '绑定', toggleCueBinding, ids.length < 2 || locked],
-    ['link', '链接字幕', () => setLinkMode(true), Boolean(owner?.locked)],
+    ...(unlink ? [['link', '解除链接', () => changeCueLinks(ids, members), locked || members.some(id => trackFor(id)?.locked)]]
+      : ids.length >= 2 ? [['link', '链接', () => changeCueLinks(ids), locked]] : []),
   ] : [
     ['select', '全选', selectAllCues],
     ['select', selectTrackLabel, () => selectTrackCues(), track()?.locked || !track()?.cues.length],
@@ -4563,23 +4532,6 @@ $('project-timecode-format').addEventListener('change', event => {
     project.settings = { fade: false, watermark: false, fadeDuration: 100, ...project.settings, timecodeFormat: event.target.value }
   })
 })
-action('check-fonts', async () => {
-  status('正在读取系统字体…')
-  try {
-    const installed = await app.installedFonts()
-    const missing = missingStyleFonts(project.styles, installed)
-    $('font-check-summary').textContent = fontCheckSummary(missing, project.styles?.length ?? 0)
-    $('font-check-list').replaceChildren(...missing.map(item => {
-      const row = element('li')
-      row.append(element('span', '', item.styleName), element('span', '', item.font))
-      return row
-    }))
-    $('font-check-dialog').showModal()
-    status('字体检查完成')
-  } catch (error) {
-    status(errorText(error), 'error')
-  }
-})
 const toolModes = { 'select-tool': 'select', 'split-tool': 'split', 'select-forward': 'select-forward', 'select-backward': 'select-backward' }
 for (const [id, mode] of Object.entries(toolModes)) action(id, () => setToolMode(mode))
 action('snap-tool', () => {
@@ -4608,7 +4560,6 @@ function setToolMode(mode) {
   rangePress = undefined
   razorSnapTime = undefined
   toolMode = mode
-  linkMode = false
   for (const [id, value] of Object.entries(toolModes)) setToolState(id, value === mode)
   status({
     select: '选择工具',
@@ -4616,17 +4567,6 @@ function setToolMode(mode) {
     'select-forward': '向前选择：点击选中各轨道右侧的字幕，长按字幕块可拖动',
     'select-backward': '向后选择：点击选中各轨道左侧的字幕，长按字幕块可拖动',
   }[mode])
-  renderViewport()
-}
-function setLinkMode(enabled) {
-  linkMode = enabled
-  linkStart = undefined
-  if (enabled) {
-    for (const id of Object.keys(toolModes)) setToolState(id, false)
-    status('选择不同轨道的两个字幕块，或点击已链接的字幕块解除链接。')
-  } else {
-    setToolMode('select')
-  }
   renderViewport()
 }
 function setToolState(id, isActive) {
@@ -4676,7 +4616,7 @@ function splitCueAt(owner, cue, at) {
     cue.start = timing.start
     cue.end = position
     owner.cues.push(tail)
-    project.links = (project.links ?? []).filter(pair => !pair.includes(cue.id))
+    removeLinkMembers(project, new Set([cue.id]))
     selected = cue.id
     selectedCues.clear()
   })
@@ -4750,13 +4690,11 @@ function deleteTrack(owner) {
   const cueIds = new Set(owner.cues.map(cue => cue.id))
   edit(() => {
     project.tracks.splice(index, 1)
-    project.links = (project.links ?? []).filter(pair => !pair.some(id => cueIds.has(id)))
-    project.bindings = (project.bindings ?? []).map(group => group.filter(id => !cueIds.has(id))).filter(group => group.length >= 2)
+    removeLinkMembers(project, cueIds)
     for (const id of cueIds) cueDrafts.delete(id)
     currentTrack = project.tracks[Math.min(index, project.tracks.length - 1)]?.id
     selected = undefined
     selectedCues.clear()
-    linkStart = undefined
   })
   status('已删除轨道「' + trackLabel(owner) + '」，可撤销')
 }
@@ -5038,7 +4976,7 @@ function updateMarquee(event) {
           cueTop < bottom && cueTop + CUE_HEIGHT > top) selectedCues.add(cue.id)
     }
   }
-  selectedCues = expandBindings(selectedCues)
+  selectedCues = expandLinks(selectedCues)
   refreshTrackControls()
   renderCueForm()
   renderViewport()
@@ -5057,7 +4995,7 @@ function endMarquee(event, commit = true) {
   renderViewport()
 }
 $('track-data').addEventListener('pointerdown', event => {
-  if (event.button !== 0 || linkMode || event.target.closest('.cue') || drag || rangePress || switchingProject) return
+  if (event.button !== 0 || event.target.closest('.cue') || drag || rangePress || switchingProject) return
   // 空白区域框选：轨道内、轨道下方的空白，以及轨道容器本身都可以起框。
   const lane = event.target.closest('.track-lane')
   if (!lane && !event.target.closest('#track-lanes') && event.target !== $('track-data')) return
@@ -5132,12 +5070,6 @@ window.addEventListener('keydown', event => {
   if (event.key === 'Escape' && monitor.classList.contains('preview-maximized')) {
     event.preventDefault()
     setPreviewMaximized(false)
-    return
-  }
-  if (event.key === 'Escape' && linkStart) {
-    linkStart = undefined
-    renderViewport()
-    status('已取消配对')
     return
   }
   if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {

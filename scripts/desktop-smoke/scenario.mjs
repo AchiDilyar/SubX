@@ -116,6 +116,19 @@ async function run() {
     await exec(`Array.from(document.querySelectorAll('#timeline-menu button')).find(item => item.textContent === ${JSON.stringify(label)}).click()`)
   }
 
+  const boxSelectPair = async (first, second) => {
+    const box = await exec(`(() => {
+      document.querySelector('#timeline-scroll').scrollLeft = 0
+      const a = document.querySelector(${JSON.stringify(first)}).getBoundingClientRect()
+      const b = document.querySelector(${JSON.stringify(second)}).getBoundingClientRect()
+      return { x: Math.min(a.left, b.left) - 6, y: Math.min(a.top, b.top) + 4,
+        right: Math.max(a.left, b.left) + 16, bottom: Math.max(a.bottom, b.bottom) - 4 }
+    })()`)
+    await mouse('mousePressed', box.x, box.y)
+    await mouse('mouseMoved', box.right, box.bottom)
+    await mouse('mouseReleased', box.right, box.bottom)
+  }
+
   const captureScreenshot = async path => {
     const capture = await contents.debugger.sendCommand('Page.captureScreenshot', { format: 'png' })
     await writeFile(path, Buffer.from(capture.data, 'base64'))
@@ -130,10 +143,7 @@ async function run() {
   await expect('getComputedStyle(document.querySelector("#styles-tab .icon")).color === "rgb(255, 255, 255)"', 'Show the active tab icon in white')
   await click('settings-tab')
   await expect('getComputedStyle(document.querySelector("#settings-tab .icon")).color === "rgb(255, 255, 255)"', 'Show the other active tab icon in white')
-  await click('check-fonts')
-  await expect('document.querySelector("#font-check-dialog").open && document.querySelector("#font-check-summary").textContent.length > 0', 'open the font check dialog', 30000)
-  await exec('document.querySelector("#font-check-dialog button").click()')
-  await expect('!document.querySelector("#font-check-dialog").open', 'close the font check dialog')
+  await expect('!document.querySelector("#check-fonts, #font-check-dialog")', 'omit the standalone font check')
   await expect('getComputedStyle(document.querySelector("#styles-tab .icon")).color === "rgb(171, 175, 182)"', 'Keep inactive tab icons muted')
   await click('styles-tab')
   await expect('!document.querySelector("#qc-panel, #qc-tab, #project-spellcheck, #review-progress, #review-filter, #next-review, #toggle-reviewed, #complete-review")', 'omit review and quality-check controls')
@@ -253,7 +263,7 @@ async function run() {
   assert(await exec('!document.querySelector("#empty-actions, #empty-timeline")'), 'Omit the two empty workspace prompts')
   await click('menu-file')
   await expect('!document.querySelector("#menu-file-popup").hidden && document.querySelector("#menu-file").getAttribute("aria-expanded") === "true"', 'open the file menu with icon items')
-  assert.deepEqual(await exec('[...document.querySelectorAll("#menu-file-popup button")].map(button => button.id)'), ['new-project', 'open-project', 'recent-projects', 'close-project', 'save-project', 'save-project-as', 'menu-open-media', 'blank-video', 'import-subtitles', 'import-script', 'menu-quit'], 'List the file commands in order')
+  assert.deepEqual(await exec('[...document.querySelectorAll("#menu-file-popup button")].map(button => button.id)'), ['new-project', 'open-project', 'recent-projects', 'close-project', 'save-project', 'save-project-as', 'menu-open-media', 'blank-video', 'import-subtitles', 'import-script', 'import-script-bilingual', 'menu-quit'], 'List the file commands in order')
   assert(await exec('[...document.querySelectorAll("#menu-file-popup button")].every(button => button.querySelector("svg use"))'), 'Give every file command an icon')
   await mouse('mousePressed', 700, 250)
   await mouse('mouseReleased', 700, 250)
@@ -1241,13 +1251,9 @@ async function run() {
   await expect('document.querySelectorAll(".track-lane").length === 1 && document.querySelector(".cue")?.textContent === "Hello"', 'import English as a separate track')
   await click('import-subtitles')
   await expect('document.querySelectorAll(".track-lane").length === 2 && document.querySelector(".cue")?.textContent === "你好"', 'import Chinese above the English track')
-  await menuCommand('.cue', '链接字幕')
-  await exec(`(() => {
-    const cues = [...document.querySelectorAll('.cue')]
-    cues.find(cue => cue.textContent === '你好').click()
-    cues.find(cue => cue.textContent === 'Hello').click()
-  })()`)
-  await expect('document.querySelector("#status").textContent === "已建立链接"', 'link two separately imported subtitle tracks')
+  await boxSelectPair('.track-lane:first-child .cue', '.track-lane:nth-child(2) .cue')
+  await menuCommand('.track-lane:first-child .cue', '链接')
+  await expect('document.querySelector("#status").textContent === "已链接 2 个字幕块"', 'link two separately imported subtitle tracks')
   await click('select-tool')
   assert.deepEqual(await exec('Array.from(document.querySelectorAll(".caption")).map(node => node.textContent)'), ['你好', 'Hello'], 'preview two linked tracks')
   await click('export-subtitles')
@@ -1336,22 +1342,22 @@ async function run() {
   assert.equal(await exec('getComputedStyle(document.querySelector(".track-lane .cue")).cursor'), 'ew-resize')
   await mouse('mousePressed', bounds.right, bounds.y)
   await mouse('mouseMoved', bounds.right - 118 * rulerPoint.scale / 94, bounds.y)
-  await expect('document.querySelectorAll(".caption").length === 1 && document.querySelector(".caption").textContent === "Hello"', 'trim one linked cue in the live overlay')
+  await expect('document.querySelectorAll(".caption").length === 0', 'trim both linked cues in the live overlay')
   await mouse('mouseReleased', bounds.right - 118 * rulerPoint.scale / 94, bounds.y)
-  await expect('document.querySelector("#status").textContent === "已调整字幕边界"', 'commit one edge trim')
+  await expect('document.querySelector("#status").textContent === "已调整 2 条字幕边界"', 'commit a linked edge trim')
   assert.match(await exec('document.querySelector("#cue-end").value'), indexed ? /00:00:01\.667/ : /00:00:01\.74[0-9]/)
   await click('undo')
   await expect('document.querySelectorAll(".caption").length === 2', 'undo the edge trim without breaking the link')
   await mouse('mousePressed', bounds.left, bounds.y)
   await mouse('mouseMoved', bounds.left + 118 * rulerPoint.scale / 94, bounds.y)
-  await expect('document.querySelectorAll(".caption").length === 1 && !document.querySelector("#drag-overlap").hidden', 'preview the start edge trim and its overlap')
+  await expect('document.querySelectorAll(".caption").length === 0 && !document.querySelector("#drag-overlap").hidden', 'preview the start edge trim and its overlap')
   await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
   await mouse('mouseReleased', bounds.left + 118 * rulerPoint.scale / 94, bounds.y)
   await expect('document.querySelectorAll(".caption").length === 2 && document.querySelector("#drag-overlap").hidden && !document.querySelector(".cue.drag-overlap")', 'cancel an edge trim with Escape and clear its overlap warning')
   await mouse('mousePressed', bounds.right, bounds.y)
   await mouse('mouseMoved', bounds.right - 118 * rulerPoint.scale / 94, bounds.y)
   await mouse('mouseReleased', bounds.right - 118 * rulerPoint.scale / 94, bounds.y)
-  await expect('document.querySelectorAll(".caption").length === 1', 'trim before testing undo during pointer capture')
+  await expect('document.querySelectorAll(".caption").length === 0', 'trim before testing undo during pointer capture')
   await mouse('mousePressed', bounds.left, bounds.y)
   await mouse('mouseMoved', bounds.left + 24 * rulerPoint.scale / 94, bounds.y)
   await exec(`document.body.dispatchEvent(new KeyboardEvent("keydown", {
@@ -1878,7 +1884,7 @@ async function run() {
   const scriptFixture = join(directory, 'script.txt')
   await writeFile(scriptFixture, '第一句文稿\n第二句文稿\n第三句文稿\n')
   const bilingualFixture = join(directory, 'script-bilingual.txt')
-  await writeFile(bilingualFixture, '第一条原文\n第一条译文\n第二条原文\n第二条译文\n')
+  await writeFile(bilingualFixture, '第一条原文\n第一条译文\n第二条原文\n\n\n第三条译文\n第四条原文\n第四条译文\n')
   const blankProjectFile = join(directory, 'blank.subx')
   const ms = value => {
     const [hours, minutes, rest] = value.split(':')
@@ -1986,8 +1992,6 @@ async function run() {
 
   picks.unshift('script.txt')
   await click('import-script')
-  await expect('document.querySelector("#script-dialog").open', 'open the script import dialog')
-  await exec('document.querySelector("#script-dialog button[value=choose]").click()')
   await expect('document.querySelectorAll("#script-list .script-line").length === 3 && document.querySelector("#script-tab").getAttribute("aria-selected") === "true"', 'import a single-language script')
 
   // 按住 J 开始第一行，按住 K 无缝接上第二行，松开 K 结束第二行。
@@ -2015,10 +2019,10 @@ async function run() {
   await expect('document.querySelectorAll(".track-lane .cue").length === 0 && document.querySelector("#script-progress").textContent.startsWith("0 / 3")', 'undo both punched lines')
 
   picks.unshift('script-bilingual.txt')
-  await click('import-script')
-  await exec('document.querySelector("#script-dialog input[name=mode][value=bilingual]").click()')
-  await exec('document.querySelector("#script-dialog button[value=choose]").click()')
-  await expect('document.querySelectorAll("#script-list .script-line").length === 2', 'group a bilingual script into line pairs')
+  await click('import-script-bilingual')
+  await expect(`document.querySelectorAll('#script-list .script-line .script-text svg').length === 2 &&
+    [...document.querySelectorAll('#script-list .script-text')].map(row => row.textContent).join('|') ===
+    '第一条原文第一条译文|第二条原文|第三条译文|第四条原文第四条译文'`, 'keep physical odd/even line pairing and show the link separator')
   await pressPunch('rawKeyDown', 'j')
   await delay(300)
   await pressPunch('keyUp', 'j')
@@ -2026,7 +2030,18 @@ async function run() {
     document.querySelectorAll('.track-lane:nth-child(2) .cue').length === 1 &&
     document.querySelectorAll('.track-lane .cue svg').length === 2 &&
     document.querySelector('.track-lane:first-child .cue').textContent === '第一条原文' &&
-    document.querySelector('.track-lane:nth-child(2) .cue').textContent === '第一条译文'`, 'split a punched bilingual line into two linked tracks')
+    document.querySelector('.track-lane:nth-child(2) .cue').textContent === '第一条译文' &&
+    document.querySelector('.track-lane:first-child .cue').dataset.range === document.querySelector('.track-lane:nth-child(2) .cue').dataset.range`,
+    'split a punched bilingual line into two linked tracks with identical timing')
+  for (let index = 0; index < 2; index++) {
+    await pressPunch('rawKeyDown', 'j')
+    await delay(160)
+    await pressPunch('keyUp', 'j')
+  }
+  await expect(`document.querySelector('#script-progress').textContent.startsWith('3 / 4') &&
+    [...document.querySelectorAll('.track-lane:first-child .cue')].map(cue => cue.textContent).join('|') === '第一条原文|第二条原文' &&
+    [...document.querySelectorAll('.track-lane:nth-child(2) .cue')].map(cue => cue.textContent).join('|') === '第一条译文|第三条译文' &&
+    document.querySelectorAll('.cue svg').length === 2`, 'skip empty language slots while J advances to the next script row')
 
   picks.unshift('blank.subx')
   await click('open-project')
@@ -2047,7 +2062,6 @@ async function run() {
   const topCue = '.track-lane:first-child .cue:first-child'
   const extraCue = '.track-lane:first-child .cue:nth-child(2)'
   const bottomCue = '.track-lane:last-child .cue'
-  const pressCue = selector => exec('document.querySelector(' + JSON.stringify(selector) + ').click()')
   const toggleBottom = () => exec('document.querySelector(".track-heading:last-child .visibility-button").click()')
   const startEdge = async () => {
     const point = await exec(`(() => {
@@ -2089,16 +2103,9 @@ async function run() {
   await click('undo')
   await toggleBottom()
   await click('snap-tool')
-  await menuCommand('.cue', '链接字幕')
-  await pressCue(topCue)
-  await pressCue(extraCue)
-  await expect('document.querySelector("#status").textContent === "请选择另一条轨道上的字幕"', 'reject a same-track pair')
-  await exec('document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))')
-  await expect('document.querySelector("#status").textContent === "已取消配对"', 'cancel a pending manual pair')
-  await pressCue(bottomCue)
-  await expect('document.querySelector("#status").textContent.includes("选择另一条轨道")', 'start a new pair after cancelling')
-  await pressCue(topCue)
-  await expect('document.querySelector("#status").textContent === "已建立链接" && Boolean(document.querySelector(".cue.paired"))', 'link offset cues on two tracks')
+  await boxSelectPair(topCue, bottomCue)
+  await menuCommand(topCue, '链接')
+  await expect('document.querySelector("#status").textContent === "已链接 2 个字幕块"', 'link offset cues on two tracks')
 
   const timesOf = async selector => await exec('document.querySelector(' + JSON.stringify(selector) + ').dataset.range')
   const moveTopHalfSecond = async () => {
@@ -2126,8 +2133,7 @@ async function run() {
   await assertPairTimes(topOriginal, bottomOriginal)
   await click('redo')
   await assertPairTimes(topShifted, bottomShifted)
-  await menuCommand('.cue', '链接字幕')
-  await pressCue(topCue)
+  await menuCommand(topCue, '解除链接')
   await expect('document.querySelector("#status").textContent === "已解除链接"', 'unlink the manual pair')
   await click('select-tool')
   await moveTopHalfSecond()
@@ -2228,8 +2234,8 @@ async function run() {
   assert.equal(await timesOf(extraCue), '00:00:04.200 – 00:00:04.800')
   await click('undo')
   assert.equal(await timesOf(topCue), '00:00:02.000 – 00:00:04.000')
-  await menuCommand(topCue, '绑定')
-  await expect('document.querySelectorAll(".cue.bound").length === 2 && document.querySelectorAll(".cue-binding-dot").length === 2', 'mark bound cues with a dot')
+  await menuCommand(topCue, '链接')
+  await expect('document.querySelectorAll(".cue svg").length === 2', 'mark linked same-track cues')
   // 直接拖动绑定块（不先点选）也要整组移动。
   const boundEmpty = await exec(`(() => { const lane = document.querySelector('.track-lane:first-child'); const box = lane.getBoundingClientRect(); return { x: box.left + 6, y: box.top + 8 } })()`)
   await mouse('mousePressed', boundEmpty.x, boundEmpty.y)
@@ -2239,19 +2245,19 @@ async function run() {
   await mouse('mousePressed', boundPoint.x, boundPoint.y)
   await mouse('mouseMoved', boundPoint.x + boundPoint.shift, boundPoint.y)
   await mouse('mouseReleased', boundPoint.x + boundPoint.shift, boundPoint.y)
-  await expect('document.querySelector("#status").textContent === "已移动成组字幕"', 'move a bound group when dragging one block directly')
+  await expect('document.querySelector("#status").textContent === "已移动链接字幕"', 'move a linked group when dragging one block directly')
   assert.equal(await timesOf(topCue), '00:00:02.500 – 00:00:04.500')
   assert.equal(await timesOf(extraCue), '00:00:04.500 – 00:00:05.300')
   await click('undo')
   await exec(`document.querySelector(${JSON.stringify(extraCue)}).click()`)
   await expect('document.querySelectorAll(".cue.selected").length === 2', 'select every cue bound to the clicked block')
   await moveTopHalfSecond()
-  await expect('document.querySelector("#status").textContent === "已移动成组字幕"', 'move a bound group together')
+  await expect('document.querySelector("#status").textContent === "已移动链接字幕"', 'move a linked group together')
   assert.equal(await timesOf(topCue), '00:00:02.500 – 00:00:04.500')
   assert.equal(await timesOf(extraCue), '00:00:04.500 – 00:00:05.300')
   await click('undo')
-  await menuCommand(topCue, '解除绑定')
-  await expect('document.querySelectorAll(".cue.bound").length === 0', 'remove binding dots after unbinding')
+  await menuCommand(topCue, '解除链接')
+  await expect('document.querySelectorAll(".cue svg").length === 0', 'remove the links from the whole group')
   await menuCommand(topCue, '清空')
   await expect(`document.querySelector(${JSON.stringify(topCue)}).textContent === ''`, 'clear cue text from the context menu')
   await click('undo')
@@ -2259,6 +2265,7 @@ async function run() {
   await expect('document.querySelector("#cue-style-menu").matches(":popover-open") && document.querySelectorAll("#cue-style-menu button").length >= 1', 'list project styles from the context menu')
   await exec('document.querySelector("#cue-style-menu button").click()')
   await expect('document.querySelector("#status").textContent === "已设置字幕样式"', 'apply a style to the selected cues')
+  await menuCommand('#ruler', '全选当前轨道字幕块')
   await moveTopHalfSecond()
   await expect('document.querySelector("#status").textContent === "已移动成组字幕"', 'move the selected subtitles in a single group')
   assert.equal(await timesOf(topCue), '00:00:02.500 – 00:00:04.500')
