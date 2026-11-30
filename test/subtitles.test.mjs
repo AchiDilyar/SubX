@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createProject, createTrack, cueTiming, moveDelta, normalizeStyleNames, removeCue, splitTrack, trimDelta, validateProject } from '../src/core/project.mjs'
+import { createProject, createTrack, cueTiming, normalizeStyleNames, removeCue, trimDelta, validateProject } from '../src/core/project.mjs'
 import { readSrt, writeSrt } from '../src/core/srt.mjs'
 import { assTextCues, captureCue, pasteCue, groupAssLayers, importAssLayers, moveCuesToTrack, readAss, renameAssStyleReset, renderAss, writeAss } from '../src/core/ass.mjs'
 
@@ -24,45 +24,20 @@ test('imports SRT with consecutive whitespace separators and reports the source 
   assert.deepEqual(readSrt(' \r\n\t\r\n'), [])
 })
 
-test('bilingual split links matching lines and preserves malformed cues', () => {
+test('legacy proofreading and quality-check metadata does not block reopening or editing a project', () => {
   const project = createProject()
+  project.settings = { fade: false, watermark: false, spellcheck: true, qc: { cps: 17, minDuration: 1000, maxDuration: 7000 } }
   const track = createTrack('bilingual', [
-    { start: 1000, end: 3000, text: '你好\nHello' },
-    { start: 2750, end: 4000, text: '单行' },
-    { start: 6000, end: 8000, text: '第一行\n第二行\n第三行' },
+    { start: 1000, end: 2000, text: '中文\nEnglish', reviewed: true },
+    { start: 2100, end: 3200, text: '单行', splitNeedsReview: true },
   ])
-  track.visible = false
   project.tracks.push(track)
-  splitTrack(project, track.id, true)
-  const [top, bottom] = project.tracks
-  assert.equal(top.visible, false)
-  assert.equal(bottom.visible, false)
-  assert.deepEqual(top.cues.map(cue => cue.text), ['Hello', '单行', '第一行\n第二行\n第三行'])
-  assert.deepEqual(bottom.cues.map(cue => cue.text), ['你好'])
-  assert.equal(top.cues[1].splitNeedsReview, true)
-  assert.equal(top.cues[2].splitNeedsReview, true)
-  assert.deepEqual(project.links[0], [top.cues[0].id, bottom.cues[0].id])
-  assert.equal(moveDelta([top.cues[0], bottom.cues[0]], -2000), -1000)
-  assert.doesNotThrow(() => validateProject(JSON.parse(JSON.stringify(project))))
-  const locked = structuredClone(project)
-  locked.tracks[0].locked = true
-  assert.doesNotThrow(() => validateProject(locked))
-  locked.tracks[0].locked = 'yes'
-  assert.throws(() => validateProject(locked), /轨道数据无效/)
-  const invalid = { ...project, links: [[top.cues[0].id, top.cues[1].id]] }
-  assert.throws(() => validateProject(invalid), /链接无效/)
-  const before = structuredClone(project)
-  splitTrack(project, top.id, false)
-  assert.deepEqual(project, before, 'A track with no eligible cues is left intact')
-})
-
-test('successfully splitting a corrected bilingual cue clears its review mark', () => {
-  const project = createProject()
-  const track = createTrack('corrected', [{ start: 1000, end: 2000, text: '中文\nEnglish', splitNeedsReview: true }])
-  project.tracks.push(track)
-  splitTrack(project, track.id, false)
-  assert.deepEqual(project.tracks.map(item => item.cues[0].text), ['中文', 'English'])
-  assert(project.tracks.every(item => !item.cues[0].splitNeedsReview))
+  const reopened = JSON.parse(JSON.stringify(project))
+  validateProject(reopened)
+  assert.deepEqual(reopened, project)
+  reopened.tracks[0].cues[0].text = '修改后的字幕'
+  assert.equal(reopened.tracks[0].cues[1].text, '单行')
+  assert.doesNotThrow(() => validateProject(JSON.parse(JSON.stringify(reopened))))
 })
 
 test('ASS round trip preserves comments, source field order, tags and commas', () => {
@@ -131,7 +106,6 @@ test('short cues export as valid ASS and explicit default replaces imported styl
   assert.equal(readAss(encoded).cues[0].end, 1010)
   assert.doesNotThrow(() => validateProject(project))
   assert.throws(() => validateProject({ ...project, styles: null }), /样式列表无效/)
-  assert.throws(() => splitTrack(project, track.id), /适用于 SRT/)
 })
 
 test('SRT keeps trailing spaces and rejects edits that introduce ambiguous blank lines', () => {

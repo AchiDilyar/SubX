@@ -29,7 +29,7 @@ module.exports = {
     extraResource: [projectIcon, ...bundledTools],
     extendInfo: {
       CFBundleDocumentTypes: [{
-        CFBundleTypeName: 'SubX 工程',
+        CFBundleTypeName: 'SubX 项目',
         CFBundleTypeRole: 'Editor',
         LSHandlerRank: 'Owner',
         LSItemContentTypes: ['app.subx.project.v2'],
@@ -38,7 +38,7 @@ module.exports = {
       }],
       UTExportedTypeDeclarations: [{
         UTTypeIdentifier: 'app.subx.project.v2',
-        UTTypeDescription: 'SubX 工程',
+        UTTypeDescription: 'SubX 项目',
         UTTypeConformsTo: ['public.data'],
         UTTypeTagSpecification: {
           'public.filename-extension': ['subx'],

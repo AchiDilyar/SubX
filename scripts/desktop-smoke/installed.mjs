@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { readAss } from '../../src/core/ass.mjs'
-import { createProject, createTrack, splitTrack } from '../../src/core/project.mjs'
+import { createProject, createTrack } from '../../src/core/project.mjs'
 import { readSrt } from '../../src/core/srt.mjs'
 
 const executable = process.argv[2]
@@ -54,10 +54,20 @@ try {
     ])
     project.media = withAudio
   }
-  project.settings = { fade: true, watermark: true }
-  const srt = createTrack('Bilingual', readSrt(await readFile(fixture('input.srt'), 'utf8')))
-  project.tracks.push(srt)
-  splitTrack(project, srt.id, false)
+  project.settings = {
+    fade: true, watermark: true, qc: { cps: 17, minDuration: 1000, maxDuration: 7000 }, spellcheck: true,
+    watermarkImage: {
+      path: fileURLToPath(new URL('../../src/assets/SubXIcon.png', import.meta.url)),
+      name: 'SubXIcon.png', scale: 14, x: 78, y: 6, opacity: 80,
+    },
+  }
+  const [pair, ...other] = readSrt(await readFile(fixture('input.srt'), 'utf8'))
+  const upper = createTrack('Chinese', [{ ...pair, text: '你好' }, ...other])
+  const lower = createTrack('English', [{ ...pair, text: 'Hello' }])
+  upper.cues[0].reviewed = true
+  upper.cues[1].splitNeedsReview = true
+  project.tracks.push(upper, lower)
+  project.links.push([upper.cues[0].id, lower.cues[0].id])
   let inputAss = await readFile(fixture('styles.ass'), 'utf8')
   const checkFonts = process.platform === 'darwin'
   if (checkFonts) {
@@ -77,7 +87,13 @@ try {
 
   const projectPath = join(profile, 'bundle-check.subx')
   await writeFile(projectPath, JSON.stringify(project), 'utf8')
-  await writeFile(join(profile, 'recent-projects.json'), JSON.stringify([projectPath]), 'utf8')
+  const recent = [projectPath]
+  for (let index = 1; index <= 6; index++) {
+    const path = join(profile, 'recent-' + index + '.subx')
+    await writeFile(path, JSON.stringify(createProject()), 'utf8')
+    recent.push(path)
+  }
+  await writeFile(join(profile, 'recent-projects.json'), JSON.stringify(recent), 'utf8')
 
   child = spawn(executable, [
     '--user-data-dir=' + profile,
@@ -114,25 +130,38 @@ try {
     })
   }
 
-  await waitFor('workspace initialization', () => evaluate('document.querySelector("#ruler")?.children.length > 0'))
+  await waitFor('recent project on the start page', () => evaluate('document.querySelector("#start-page")?.inert === false && document.querySelector("#start-recent-list .recent-item-name")?.textContent === "bundle-check.subx"'))
+  assert(await evaluate('document.querySelector("#start-recent-list").children.length === 6 && !document.querySelector("#start-pagination").hidden && document.querySelector("#start-prev").disabled'))
+  await evaluate('document.querySelector("#start-next").click()')
+  assert(await evaluate('document.querySelector("#start-recent-list").children.length === 1 && document.querySelector("#start-recent-list .recent-item-name").textContent === "recent-6.subx" && document.querySelector("#start-next").disabled'))
+  await evaluate(`document.querySelector('#start-pages button[aria-label="第 1 页"]').click()`)
+  assert(await evaluate('document.querySelector("#start-recent-list").children.length === 6 && document.querySelector("#start-prev").disabled'))
+  console.log('PASS bundle shows six recent projects per page and supports both paging controls')
+  await evaluate('document.querySelector("#start-new-project").click()')
+  await waitFor('workspace initialization', () => evaluate('!document.querySelector(".workspace").hidden && document.querySelector("#ruler")?.children.length > 0'))
+  assert(await evaluate('!document.querySelector("#split-dialog, #qc-panel, #review-progress, #project-spellcheck")'))
   await waitFor('new project layout', () => evaluate(`document.querySelectorAll('.track-lane').length === 2 &&
     document.querySelector('.style-list-item')?.title === '默认样式' &&
-    document.querySelector('.end-tick')?.textContent === '00:00:10'`))
+    document.querySelector('.end-tick')?.textContent === '00:00:10.00'`))
   assert(await evaluate(`(() => {
     const zoom = document.querySelector('#zoom')
     zoom.value = 160
     zoom.dispatchEvent(new Event('input'))
     const track = document.querySelector('#track-data')
-    return parseFloat(track.style.getPropertyValue('--timeline-end')) === 1600 && track.clientWidth === 1920
+    const scale = Number(zoom.value)
+    const end = parseFloat(track.style.getPropertyValue('--timeline-end'))
+    return Math.abs(end - 10 * scale) < 1 && Math.abs(track.clientWidth - end - 2 * scale) < 1
   })()`), 'The empty project has ten seconds of content and two seconds of scrollable tail')
   await evaluate('document.querySelector("#recent-projects").click()')
-  await waitFor('recent project', () => evaluate('document.querySelector("#recent-list button")?.textContent === "bundle-check.subx"'))
+  await waitFor('recent project', () => evaluate('document.querySelector("#recent-list .recent-item-name")?.textContent === "bundle-check.subx"'))
   await evaluate('document.querySelector("#recent-list button").click()')
   await waitFor('4K video decode', () => evaluate('document.querySelector("video").readyState >= 2 && document.querySelector("video").videoWidth === 3840'))
+  assert(await evaluate('!document.querySelector(".cue.review") && !document.querySelector("#cue-text").spellcheck'))
   await waitFor('frame analysis', () => evaluate(`document.querySelector('#ruler').dataset.frameIndex !== 'loading'`))
   if (await evaluate(`document.querySelector('#ruler').dataset.frameIndex === 'ready'`)) {
-    await evaluate(`document.querySelector('#ruler').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`)
-    await waitFor('one-frame playhead advance', () => evaluate(`document.querySelector('#timecode').value === '00:00:00.167'`))
+    await evaluate(`document.querySelector('#ruler').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))`)
+    await waitFor('one-frame playhead advance', () => evaluate(`document.querySelector('#timecode').value === '00:00:00.01' &&
+      Math.abs(document.querySelector('video').currentTime - 1 / 6) < .01`))
   }
   if (ffmpeg) {
     await waitFor('symmetric audio peaks', () => evaluate(`(() => {
@@ -188,28 +217,41 @@ try {
     await evaluate(`(() => {
       const style = [...document.querySelectorAll('.style-list-item')].find(row => row.title === 'FontProbe')
       style.querySelector('[aria-label=编辑]').click()
-      const font = [...document.querySelectorAll('#style-editor input')].find(input => input.value === 'Courier New')
-      font.value = 'Georgia Bold'
-      font.dispatchEvent(new Event('input', { bubbles: true }))
+      document.querySelector('.style-font-button').click()
+      const search = document.querySelector('#style-font-search')
+      search.value = 'Georgia'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
     })()`)
-    await waitFor('editing the style to an installed full face name refreshes the canvas', async () => {
+    await waitFor('Georgia option in the font picker', () => evaluate(`[...document.querySelectorAll('#style-font-options button')].some(option => option.textContent === 'Georgia')`))
+    await evaluate(`[...document.querySelectorAll('#style-font-options button')].find(option => option.textContent === 'Georgia').click()`)
+    await waitFor('picking an installed font refreshes the ASS canvas', async () => {
       const width = await evaluate(glyphWidth)
       return width > georgiaWidth * .8 && width < georgiaWidth * 1.4
     })
     await evaluate('document.querySelector("#style-editor .discard-draft").click()')
-    console.log('PASS ASS uses installed families, inline overrides and full face names during style edits')
+    console.log('PASS ASS uses installed families and inline overrides, and refreshes when selecting a font')
   }
   await evaluate('document.querySelector("video").currentTime = 2')
-  await waitFor('bilingual libass overlay and watermark', () => evaluate(`(() => {
+  await waitFor('bilingual libass overlay', () => evaluate(`(() => {
     const hasPixels = selector => {
       const canvas = document.querySelector(selector)
       return canvas?.dataset.ready === 'true' && canvas.width > 0 &&
         canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
           .some((value, i) => i % 4 === 3 && value > 50)
     }
-    return hasPixels('[data-layer="plain-subtitles"]') && hasPixels('[data-layer="watermark"]') &&
-      document.querySelector('#project-fade').checked && document.querySelector('#project-watermark').checked
+    return hasPixels('[data-layer="plain-subtitles"]') && document.querySelector('#project-fade').checked
   })()`))
+  await waitFor('project watermark overlay', () => evaluate(`(() => {
+    const watermark = document.querySelector('#watermark-overlay')
+    return !watermark.hidden && watermark.naturalWidth > 0 && document.querySelector('#project-watermark').checked
+  })()`)).catch(async error => {
+    const state = await evaluate(`(() => {
+      const image = document.querySelector('#watermark-overlay')
+      return { hidden: image.hidden, width: image.naturalWidth, hasSource: image.hasAttribute('src'),
+        selected: document.querySelector('#watermark-name').textContent, video:document.querySelector('video').readyState }
+    })()`)
+    throw new Error(error.message + ' ' + JSON.stringify(state))
+  })
   await waitFor('ASS bitmap', () => evaluate(`(() => {
     const canvas = document.querySelector(".ass-layer:not(.generated-layer)")
     if (canvas?.dataset.ready !== "true") return false
@@ -217,16 +259,19 @@ try {
     return pixels.some((value, i) => i % 4 === 3 && value > 180)
   })()`))
   console.log('PASS SubX bundle opens a project and renders bilingual subtitles, ASS positioning and the watermark')
+  await evaluate('setTimeout(() => window.subx.quit(), 50)')
+  await waitFor('SubX to quit', () => child.exitCode !== null)
+  assert.equal(child.exitCode, 0)
 } finally {
   socket?.close()
-  if (child?.pid) {
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
     if (process.platform === 'win32') {
       // Electron 会留下 GPU/utility 子进程持有 profile；进程可能已退出，失败不阻塞清理。
       try {
         execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
       } catch {}
     } else {
-      child.kill()
+      child.kill('SIGKILL')
     }
     await exited.catch(() => {})
   }

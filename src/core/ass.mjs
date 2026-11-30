@@ -425,7 +425,7 @@ export function pasteCue(destination, clipboard, start, styles) {
     const fields = completeStyle(source.fields)
     const equalAppearance = style => Object.entries(completeStyle(style.fields))
       .every(([key, value]) => key === 'Name' || fields[key] === value)
-    // 一个工程等于一个 ASS 文件：样式名全工程唯一，同名样式直接复用（必要时改成全局样式）。
+    // 一个项目等于一个 ASS 文件：样式名全项目唯一，同名样式直接复用（必要时改成全局样式）。
     const matchingName = candidate => {
       const lower = candidate.toLowerCase()
       return styles.find(style => nameOf(style).toLowerCase() === lower)
@@ -562,7 +562,7 @@ export function moveCuesToTrack(project, source, destination, cues) {
     } else {
       const transferred = pasteCue(destination, captureCue({ ...source, cues: [cue] }, cue, project.styles), cue.start, project.styles)
       if (transferred.assFields) transferred.assFields.Layer = String(trackIndex(project.tracks, destination))
-      destination.cues.push({ ...transferred, id: cue.id, splitNeedsReview: cue.splitNeedsReview })
+      destination.cues.push({ ...transferred, id: cue.id })
     }
   }
   source.cues = source.cues.filter(cue => !moving.has(cue.id))

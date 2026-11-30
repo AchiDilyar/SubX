@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('subx', {
   chooseScript: () => ipcRenderer.invoke('script:choose'),
   openProject: recent => ipcRenderer.invoke('project:open', recent),
   openProjectPath: file => ipcRenderer.invoke('project:open-path', file),
+  closeProject: () => ipcRenderer.invoke('project:close'),
   recentProjects: () => ipcRenderer.invoke('project:recent'),
   saveProject: (project, documentId, saveAs, id) => ipcRenderer.invoke('project:save', project, documentId, saveAs, id),
   finishProjectSave: id => ipcRenderer.invoke('project:save-finished', id),

@@ -1,4 +1,4 @@
-// 字体检查：工程样式引用的字体是否在系统已安装字体族中。
+// 字体检查：项目样式引用的字体是否在系统已安装字体族中。
 export function normalizeFontName(name) {
   return String(name ?? '').trim().replace(/^@/, '').toLowerCase()
 }
@@ -18,6 +18,6 @@ export function missingStyleFonts(styles, installed) {
 }
 
 export function fontCheckSummary(missing, styleCount) {
-  if (!missing.length) return styleCount ? '所有样式字体均已安装' : '当前工程没有样式'
+  if (!missing.length) return styleCount ? '所有样式字体均已安装' : '当前项目没有样式'
   return missing.length + ' 个字体缺失，涉及 ' + missing.length + ' 个样式'
 }

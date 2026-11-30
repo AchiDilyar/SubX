@@ -18,5 +18,5 @@ test('normalizes leading @ and summarizes results', () => {
   assert.equal(normalizeFontName(' @Noto Sans SC '), 'noto sans sc')
   assert.equal(fontCheckSummary([], 3), '所有样式字体均已安装')
   assert.equal(fontCheckSummary([{ font: 'X' }], 3), '1 个字体缺失，涉及 1 个样式')
-  assert.equal(fontCheckSummary([], 0), '当前工程没有样式')
+  assert.equal(fontCheckSummary([], 0), '当前项目没有样式')
 })

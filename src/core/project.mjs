@@ -69,7 +69,7 @@ export function normalizeStyleNames(project) {
     const name = Object.entries(style?.fields ?? {}).find(([key]) => key.toLowerCase() === 'name')?.[1]?.trim().toLowerCase() ?? ''
     const existing = name ? seen.get(name) : undefined
     if (existing) {
-      // 一个工程相当于一个 ASS 文件：同名样式合并成一条全局样式，被合并的样式行从轨道脚本里清空。
+      // 一个项目相当于一个 ASS 文件：同名样式合并成一条全局样式，被合并的样式行从轨道脚本里清空。
       blankStyleLine(style)
       replacements.set(style.id, existing.id)
       if (existing.trackId !== undefined) {
@@ -97,30 +97,20 @@ export function normalizeStyleNames(project) {
 export function validateProject(project) {
   if (project?.version !== 1 || !Array.isArray(project.tracks) || !Array.isArray(project.links) ||
       (project.media !== null && typeof project.media !== 'string' && !isSolidMedia(project.media))) {
-    throw new Error('不支持的 SubX 工程格式')
+    throw new Error('不支持的 SubX 项目格式')
   }
   if (project.script !== undefined && !validScript(project.script)) {
-    throw new Error('工程中的文稿数据无效')
+    throw new Error('项目中的文稿数据无效')
   }
   if (project.settings !== undefined && (!project.settings ||
       typeof project.settings.fade !== 'boolean' || typeof project.settings.watermark !== 'boolean' ||
       (project.settings.fadeDuration !== undefined &&
         (!Number.isFinite(project.settings.fadeDuration) || project.settings.fadeDuration < 0 || project.settings.fadeDuration > 2000)))) {
-    throw new Error('工程设置无效')
-  }
-  if (project.settings?.spellcheck !== undefined && typeof project.settings.spellcheck !== 'boolean') {
-    throw new Error('工程中的拼写检查设置无效')
+    throw new Error('项目设置无效')
   }
   const timecodeFormat = project.settings?.timecodeFormat
   if (timecodeFormat !== undefined && !['milliseconds', 'frames', 'drop'].includes(timecodeFormat)) {
-    throw new Error('工程中的时间码格式无效')
-  }
-  const qc = project.settings?.qc
-  if (qc !== undefined && (!qc || typeof qc !== 'object' ||
-      !Number.isFinite(qc.cps) || qc.cps < 1 || qc.cps > 60 ||
-      !Number.isFinite(qc.minDuration) || qc.minDuration < 0 || qc.minDuration > 10000 ||
-      !Number.isFinite(qc.maxDuration) || qc.maxDuration < qc.minDuration || qc.maxDuration > 60000)) {
-    throw new Error('工程中的质量检查设置无效')
+    throw new Error('项目中的时间码格式无效')
   }
   const watermark = project.settings?.watermarkImage
   if (watermark !== undefined && watermark !== null && (typeof watermark !== 'object' ||
@@ -129,14 +119,14 @@ export function validateProject(project) {
       !Number.isFinite(watermark.x) || watermark.x < 0 || watermark.x > 100 ||
       !Number.isFinite(watermark.y) || watermark.y < 0 || watermark.y > 100 ||
       !Number.isFinite(watermark.opacity) || watermark.opacity < 0 || watermark.opacity > 100)) {
-    throw new Error('工程中的水印设置无效')
+    throw new Error('项目中的水印设置无效')
   }
   if (project.markers !== undefined && (!Array.isArray(project.markers) ||
       !project.markers.every(mark => Number.isSafeInteger(mark) && mark >= 0))) {
-    throw new Error('工程中的标记无效')
+    throw new Error('项目中的标记无效')
   }
   const styles = Object.hasOwn(project, 'styles') ? project.styles : []
-  if (!Array.isArray(styles)) throw new Error('工程中的样式列表无效')
+  if (!Array.isArray(styles)) throw new Error('项目中的样式列表无效')
   const styleIds = new Set()
   const ids = new Set()
   const tracks = new Set()
@@ -147,7 +137,7 @@ export function validateProject(project) {
         typeof track.name !== 'string' || typeof track.visible !== 'boolean' || !Array.isArray(track.cues) ||
         (track.locked !== undefined && typeof track.locked !== 'boolean') ||
         (track.label !== undefined && (typeof track.label !== 'string' || track.label.length > 60))) {
-      throw new Error('工程中的轨道数据无效')
+      throw new Error('项目中的轨道数据无效')
     }
     tracks.add(track.id)
     if (track.ass && (!Array.isArray(track.ass.lines) ||
@@ -155,21 +145,20 @@ export function validateProject(project) {
         !['\n', '\r\n'].includes(track.ass.newline) ||
         !Number.isSafeInteger(track.ass.resolution?.width) || track.ass.resolution.width < 1 ||
         !Number.isSafeInteger(track.ass.resolution?.height) || track.ass.resolution.height < 1)) {
-      throw new Error('工程中的 ASS 脚本无效')
+      throw new Error('项目中的 ASS 脚本无效')
     }
     const sourceRows = new Set()
     for (const cue of track.cues) {
       if (!cue || typeof cue.id !== 'string' || ids.has(cue.id) ||
           typeof cue.text !== 'string' || !Number.isSafeInteger(cue.start) ||
           !Number.isSafeInteger(cue.end) || cue.start < 0 || cue.end <= cue.start) {
-        throw new Error('工程中的字幕数据无效')
+        throw new Error('项目中的字幕数据无效')
       }
       if (cue.ass && (!track.ass || !validAssRow(cue.ass, track.ass.lines.length) || sourceRows.has(cue.ass.line))) {
-        throw new Error('工程中的 ASS 事件无效')
+        throw new Error('项目中的 ASS 事件无效')
       }
-      if (cue.assFields !== undefined && !validFields(cue.assFields)) throw new Error('工程中的 ASS 事件属性无效')
-      if (cue.scriptLine !== undefined && typeof cue.scriptLine !== 'string') throw new Error('工程中的文稿关联无效')
-      if (cue.reviewed !== undefined && typeof cue.reviewed !== 'boolean') throw new Error('工程中的校对状态无效')
+      if (cue.assFields !== undefined && !validFields(cue.assFields)) throw new Error('项目中的 ASS 事件属性无效')
+      if (cue.scriptLine !== undefined && typeof cue.scriptLine !== 'string') throw new Error('项目中的文稿关联无效')
       if (cue.ass) sourceRows.add(cue.ass.line)
       ids.add(cue.id)
       cueTracks.set(cue.id, track.id)
@@ -182,10 +171,10 @@ export function validateProject(project) {
         !validFields(style.fields) ||
         !Object.entries(style.fields).some(([key, value]) => key.toLowerCase() === 'name' && value.trim()) ||
         (style.trackId !== undefined && (!track?.ass || !validAssRow(style, track.ass.lines.length)))) {
-      throw new Error('工程中的 ASS 样式无效')
+      throw new Error('项目中的 ASS 样式无效')
     }
     const name = Object.entries(style.fields).find(([key]) => key.toLowerCase() === 'name')[1].trim().toLowerCase()
-    if (styleNames.has(name)) throw new Error('工程中的样式名称重复')
+    if (styleNames.has(name)) throw new Error('项目中的样式名称重复')
     styleNames.add(name)
     styleIds.add(style.id)
   }
@@ -193,23 +182,23 @@ export function validateProject(project) {
     for (const cue of track.cues) {
       if (cue.style != null && !styles.some(style => style.id === cue.style &&
           (style.trackId === undefined || style.trackId === track.id))) {
-        throw new Error('工程中的样式引用无效')
+        throw new Error('项目中的样式引用无效')
       }
     }
   }
   for (const pair of project.links) {
     if (!Array.isArray(pair) || pair.length !== 2 || pair.some(id => !ids.has(id) || linked.has(id)) ||
         cueTracks.get(pair[0]) === cueTracks.get(pair[1])) {
-      throw new Error('工程中的字幕链接无效')
+      throw new Error('项目中的字幕链接无效')
     }
     pair.forEach(id => linked.add(id))
   }
   const bindings = project.bindings ?? []
-  if (!Array.isArray(bindings)) throw new Error('工程中的字幕绑定无效')
+  if (!Array.isArray(bindings)) throw new Error('项目中的字幕绑定无效')
   const bound = new Set()
   for (const group of bindings) {
     if (!Array.isArray(group) || group.length < 2 || group.some(id => !ids.has(id) || bound.has(id))) {
-      throw new Error('工程中的字幕绑定无效')
+      throw new Error('项目中的字幕绑定无效')
     }
     group.forEach(id => bound.add(id))
   }
@@ -283,42 +272,4 @@ export function cueTiming(cue, adjustment) {
     start: cue.start + (edge === 'end' ? 0 : delta),
     end: cue.end + (edge === 'start' ? 0 : delta),
   }
-}
-
-export function inspectTrackSplit(project, track) {
-  const linked = new Set(project.links.flat())
-  return track.cues.map(cue => {
-    if (linked.has(cue.id)) return { cue, reason: '已有链接' }
-    if (cue.ass || cue.assFields) return { cue, reason: 'ASS 事件' }
-    const lines = cue.text.split('\n')
-    if (lines.length !== 2) return { cue, reason: `${lines.length} 行正文` }
-    if (lines.some(line => !line.trim())) return { cue, reason: '有空白行' }
-    return { cue, lines }
-  })
-}
-
-export function splitTrack(project, trackId, reverse) {
-  const index = project.tracks.findIndex(track => track.id === trackId)
-  if (index < 0) throw new Error('请先选择一条字幕轨')
-  const source = project.tracks[index]
-  if (source.ass) throw new Error('双语拆分适用于 SRT 轨道')
-  const entries = inspectTrackSplit(project, source)
-  if (!entries.some(entry => entry.lines)) return
-  const top = createTrack(source.name + ' · 上轨')
-  const bottom = createTrack(source.name + ' · 下轨')
-  top.visible = bottom.visible = source.visible
-  for (const { cue, lines } of entries) {
-    if (lines) {
-      const first = { ...cue, text: lines[reverse ? 1 : 0] }
-      delete first.splitNeedsReview
-      const other = { ...first, id: crypto.randomUUID(), text: lines[reverse ? 0 : 1] }
-      top.cues.push(first)
-      bottom.cues.push(other)
-      project.links.push([cue.id, other.id])
-    } else {
-      top.cues.push({ ...cue, splitNeedsReview: true })
-    }
-  }
-  project.tracks.splice(index, 1, bottom)
-  project.tracks.unshift(top)
 }

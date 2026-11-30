@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>剃刀光标 · 可切割</title>
+  <path d="M7 3V29" fill="none" stroke="#17191d" stroke-width="3" stroke-linecap="round"/>
+  <path d="M7 3V29" fill="none" stroke="#f8fafc" stroke-width="1.5" stroke-dasharray="3 1.6"/>
+  <g transform="translate(17.5 16) rotate(45)">
+    <path fill="#f8fafc" stroke="#17191d" stroke-width="1.5" stroke-linejoin="round"
+      d="M-8.5-5H8.5Q9.5-5 9.5-4V-2L8.2-1V1L9.5 2V4Q9.5 5 8.5 5H-8.5Q-9.5 5-9.5 4V2L-8.2 1V-1L-9.5-2V-4Q-9.5-5-8.5-5Z"/>
+    <path fill="#17191d" d="M-5.2-.8H-1.4L-.6-1.6H.6L1.4-.8H5.2V.8H1.4L.6 1.6H-.6L-1.4.8H-5.2Z"/>
+  </g>
+</svg>

@@ -14,15 +14,20 @@ import { bundledEncoders, encodeVideo, findEncoder, probeMediaInfo, readFrameTim
 
 const entry = 'subx://app/renderer/index.html'
 const appFiles = new Set([
-  '/renderer/index.html', '/renderer/workspace.css', '/renderer/workspace.mjs',
+  '/renderer/index.html', '/renderer/workspace.css', '/renderer/workspace.mjs', '/renderer/style-color-picker.mjs', '/renderer/style-font-picker.mjs',
   '/renderer/composition.mjs', '/renderer/ass-preview.mjs', '/assets/NotoSansSC.ttf', '/assets/SubXIcon.png', '/assets/textLOGO.png', '/assets/about-qr.svg',
-  '/core/project.mjs', '/core/srt.mjs', '/core/ass.mjs', '/core/frame-grid.mjs', '/core/text.mjs', '/core/merge.mjs', '/core/qc.mjs', '/core/text-tools.mjs', '/core/vtt.mjs', '/core/timecode.mjs', '/core/fonts.mjs', '/core/review.mjs', '/core/batch-edit.mjs',
+  '/core/project.mjs', '/core/srt.mjs', '/core/ass.mjs', '/core/frame-grid.mjs', '/core/text.mjs', '/core/merge.mjs', '/core/text-tools.mjs', '/core/vtt.mjs', '/core/timecode.mjs', '/core/fonts.mjs', '/core/batch-edit.mjs',
 ])
 const iconFiles = ["new", "folder", "recent", "save", "copy", "import", "export", "film", "monitor", "sliders", "style", "plus", "play", "pause", "undo", "redo", "track", "cue", "split", "select", "link", "snap", "eye", "eye-off", "info", "arrow", "pencil", "back", "trash", "power", "check", "keyboard", "external", "close", "lock", "expand", "collapse", "razor", "blade", "select-forward", "select-backward", "trim-start", "trim-end", "marker", "remove-track", "wave-symmetric", "wave-asymmetric", "wave-off", "unlock"].map(name => '/assets/icons/' + name + '.svg')
 for (const path of iconFiles) appFiles.add(path)
-const extraIconFiles = ["add-01","add-square","arrow-left-02","arrow-left-from-line","arrow-right-from-line","audio-wave-01","bolt","bookmark-add-01","bookmark-remove-01","cancel-01","captions-off","captions-2","captions","check","clapperboard","clock-01","command","comment-add-01","configuration-01","copy-01","cpu","cursor-magic-selection-04","delete-01","delete-02","download-02","edit-02","eye-off","file-download","file-up","folder-03","folder-add","full-screen","help-circle","info","keyboard","link-01","link","list-plus","list-x","logout-03","magnet-02","monitor-play","pause","play","preference-horizontal","redo-01","row-delete","save","scissors","search-01","search-add","search-minus","share-03","share-04","share-05","shut-down","square-arrow-right-enter","square-lock-02","square-plus","square-unlock-02","text-creation","text-smallcaps","translation","undo-03","unfold-less","unfold-more","view","volume-02","volume-off"].map(name => '/assets/icons/' + name + '.svg')
-for (const path of extraIconFiles) appFiles.add(path)
-for (const name of ['save-as', 'marker-remove', 'search']) appFiles.add('/assets/icons/' + name + '.svg')
+for (const name of ['razor-cursor-cut', 'razor-cursor-blocked', 'track-select-right-cursor', 'track-select-left-cursor']) {
+  appFiles.add('/assets/icons/' + name + '.svg')
+}
+// 新图标集中暂无界面引用的原始 SVG，保留给后续功能直接选用
+const reservedIconFiles = ["bolt","captions-2","captions-off","command","comment-add-01","configuration-01","cpu","delete-01","download-02","folder-add","help-circle","link-01","list-x","logout-03","search-add","search-minus","share-03","share-04","square-arrow-right-enter","square-plus","text-creation","translation","unfold-more"].map(name => '/assets/icons/' + name + '.svg')
+for (const path of reservedIconFiles) appFiles.add(path)
+for (const name of ['save-as', 'marker-remove', 'search', 'eyedropper',
+  'glyph-bold', 'glyph-italic', 'glyph-underline', 'glyph-strikeout']) appFiles.add('/assets/icons/' + name + '.svg')
 const require = createRequire(import.meta.url)
 const libass = dirname(require.resolve('@jellyfin/libass-wasm'))
 const libassFiles = new Set([
@@ -134,7 +139,7 @@ async function writeAtomically(file, text, { projectFile = false, previousDigest
       })
       if (destination) {
         if (!destination.isFile() || !(destination.mode & 0o222)) {
-          throw new Error('目标工程文件不可写，请使用「另存为」选择其他文件。')
+          throw new Error('目标项目文件不可写，请使用「另存为」选择其他文件。')
         }
         await access(file, constants.W_OK)
         if (process.platform !== 'win32') await chmod(temporary, destination.mode & 0o777)
@@ -142,11 +147,11 @@ async function writeAtomically(file, text, { projectFile = false, previousDigest
     }
     if (previousDigest) {
       const disk = await readFile(file).catch(error => {
-        if (error.code === 'ENOENT') throw new Error('原工程文件已移动或删除，请使用「另存为」。')
+        if (error.code === 'ENOENT') throw new Error('原项目文件已移动或删除，请使用「另存为」。')
         throw error
       })
       if (digest(disk) !== previousDigest) {
-        throw new Error('磁盘上的工程已被修改，请使用「另存为」选择其他文件。')
+        throw new Error('磁盘上的项目已被修改，请使用「另存为」选择其他文件。')
       }
     }
     await rename(temporary, file)
@@ -207,7 +212,7 @@ app.on('open-file', (event, file) => {
   event.preventDefault()
   openPathFromSystem(file)
 })
-// 命令行参数里带的工程路径：Windows 文件关联和终端启动都会走这里。
+// 命令行参数里带的项目路径：Windows 文件关联和终端启动都会走这里。
 const argvProject = process.argv.slice(1).find(argument => /\.subx$/i.test(argument))
 if (argvProject) pendingOpenPaths.push(argvProject)
 
@@ -228,7 +233,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      spellcheck: true,
+      spellcheck: false,
     },
   })
   if (process.platform === 'darwin') {
@@ -236,22 +241,7 @@ function createWindow() {
     Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu))
   }
   const { session } = window.webContents
-  try {
-    if (session.availableSpellCheckerLanguages.includes('en-US')) session.setSpellCheckerLanguages(['en-US'])
-  } catch {}
-  window.webContents.on('context-menu', (_event, params) => {
-    if (!params.isEditable || !params.misspelledWord) return
-    const suggestions = params.dictionarySuggestions.slice(0, 6).map(word => ({
-      label: word,
-      click: () => window.webContents.replaceMisspelling(word),
-    }))
-    const template = suggestions.length ? suggestions : [{ label: '没有拼写建议', enabled: false }]
-    template.push(
-      { type: 'separator' },
-      { label: '添加到词典', click: () => session.addWordToSpellCheckerDictionary(params.misspelledWord) },
-    )
-    Menu.buildFromTemplate(template).popup({ window })
-  })
+  session.setSpellCheckerEnabled(false)
   const canReadFonts = (contents, permission, details) => permission === 'local-fonts' &&
     contents?.getURL() === entry && details.isMainFrame && details.requestingUrl === entry
   session.setPermissionCheckHandler((contents, permission, _origin, details) => canReadFonts(contents, permission, details))
@@ -380,12 +370,12 @@ async function initialize() {
     const text = JSON.stringify({
       version: 1,
       savedAt: Date.now(),
-      documentName: document?.handle.name ?? '未命名工程',
+      documentName: document?.handle.name ?? '未命名项目',
       documentPath: document?.file ?? null,
       project: payload.project,
       drafts: sanitizeDrafts(payload.drafts),
     })
-    if (Buffer.byteLength(text, 'utf8') > 32 * 1024 * 1024) throw new Error('工程过大，暂未自动保存')
+    if (Buffer.byteLength(text, 'utf8') > 32 * 1024 * 1024) throw new Error('项目过大，暂未自动保存')
     return queueAutosave(async () => {
       await mkdir(autosaveDirectory, { recursive: true })
       await writeAtomically(autosaveFile, text)
@@ -491,10 +481,10 @@ async function initialize() {
     } catch (error) {
       if (error.code === 'ENOENT') {
         await remember(file, false)
-        throw new Error('工程文件已不存在，可能被移动或删除。')
+        throw new Error('项目文件已不存在，可能被移动或删除。')
       }
-      // 内容不是合法工程时给出可读提示，而不是把 JSON 解析错误直接抛给界面。
-      if (error instanceof SyntaxError) throw new Error('无法打开工程：文件内容不是有效的 SubX 工程。')
+      // 内容不是合法项目时给出可读提示，而不是把 JSON 解析错误直接抛给界面。
+      if (error instanceof SyntaxError) throw new Error('无法打开项目：文件内容不是有效的 SubX 项目。')
       throw error
     }
     normalizeStyleNames(project)
@@ -507,29 +497,39 @@ async function initialize() {
     return { project, media, document: rememberDocument(window, location, contents) }
   }
   bind('project:open', async (window, recent) => {
-    const file = recent === undefined ? await selectFile(window, 'SubX 工程', ['subx']) : recent
+    const file = recent === undefined ? await selectFile(window, 'SubX 项目', ['subx']) : recent
     if (!file || recent !== undefined && !projects.has(file)) return null
     return readProject(window, file)
   })
-  // 访达双击或命令行传入的工程路径，不受“最近工程”列表限制。
+  // 访达双击或命令行传入的项目路径，不受“最近项目”列表限制。
   bind('project:open-path', (window, file) => {
     if (typeof file !== 'string' || !/\.subx$/i.test(file)) return null
     return readProject(window, file)
   })
-  bind('project:recent', () => [...projects]
+  bind('project:close', window => {
+    documents.delete(window)
+    mediaSessions.set(window, Symbol())
+    setActiveMedia(window, null)
+    releaseMedia(pendingMedia, window)
+  })
+  bind('project:recent', () => Promise.all([...projects]
     .map(([file, openedAt]) => ({ file, openedAt }))
-    .sort((left, right) => right.openedAt - left.openedAt))
+    .sort((left, right) => right.openedAt - left.openedAt)
+    .map(async entry => {
+      const info = await stat(entry.file).catch(() => null)
+      return { ...entry, bytes: info?.isFile() ? info.size : null }
+    })))
   async function saveProject(window, project, documentId, saveAs) {
     validateProject(project)
     const current = documents.get(window)
     const active = documentId && current?.handle.id === documentId ? current : null
-    if (documentId && !active) throw new Error('工程保存位置已失效，请先重新打开工程。')
+    if (documentId && !active) throw new Error('项目保存位置已失效，请先重新打开项目。')
     const contents = JSON.stringify(project, null, 2) + '\n'
     let file = active?.file
     if (!file || saveAs) {
       const result = await dialog.showSaveDialog(window, {
-        defaultPath: file ? join(dirname(file), basename(file, extname(file)) + ' 副本.subx') : 'SubX 工程.subx',
-        filters: [{ name: 'SubX 工程', extensions: ['subx'] }],
+        defaultPath: file ? join(dirname(file), basename(file, extname(file)) + ' 副本.subx') : 'SubX 项目.subx',
+        filters: [{ name: 'SubX 项目', extensions: ['subx'] }],
       })
       file = result.filePath
       if (!file) return null
@@ -545,7 +545,7 @@ async function initialize() {
   }
   bind('project:save', (window, project, documentId, saveAs, id) => {
     if (!window || typeof id !== 'string' || pendingProjectSaves.has(window)) {
-      throw new Error('无法启动工程保存，请稍后再试。')
+      throw new Error('无法启动项目保存，请稍后再试。')
     }
     const write = Promise.resolve().then(() => saveProject(window, project, documentId, saveAs))
     pendingProjectSaves.set(window, { id, write, closeRequested: false })

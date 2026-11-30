@@ -7,7 +7,7 @@ const PROG_ID = 'SubX.Project'
 export function associationEntries(exe = process.execPath) {
   return [
     [CLASSES + '\\.subx', '', PROG_ID],
-    [CLASSES + '\\' + PROG_ID, '', 'SubX 工程'],
+    [CLASSES + '\\' + PROG_ID, '', 'SubX 项目'],
     [CLASSES + '\\' + PROG_ID + '\\DefaultIcon', '', '"' + exe + '",0'],
     [CLASSES + '\\' + PROG_ID + '\\shell\\open\\command', '', '"' + exe + '" "%1"'],
   ]

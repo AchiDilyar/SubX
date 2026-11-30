@@ -1,13 +1,13 @@
-import { createProject, createSolidMedia, createTrack, addTopTrack, isSolidMedia, trackIndex, cueTiming, findCue, inspectTrackSplit, linkedIds, moveDelta, normalizeStyleNames, removeCue, shiftTiming, splitTrack, trimDelta, clampShiftDelta } from '../core/project.mjs'
+import { createStyleColorPicker } from './style-color-picker.mjs'
+import { createStyleFontPicker, previewFontFamily } from './style-font-picker.mjs'
+import { createProject, createSolidMedia, createTrack, addTopTrack, isSolidMedia, trackIndex, cueTiming, findCue, linkedIds, moveDelta, normalizeStyleNames, removeCue, shiftTiming, trimDelta, clampShiftDelta } from '../core/project.mjs'
 import { alignCue, frameBoundaries, nearestBoundary } from '../core/frame-grid.mjs'
 import { inspectSrt, printTime, readTime, writeSrt } from '../core/srt.mjs'
 import { assStyleResetCues, assTextCues, captureCue, pasteCue, groupAssLayers, importAssLayers, moveCuesToTrack, fallbackAssStyle, field, newStyle, readAss, renameAssStyleReset, setField, writeAss } from '../core/ass.mjs'
 import { findMergePartner, mergedExportText, mergeTracks } from '../core/merge.mjs'
-import { analyzeProject, extendShortCues, fixTrailingSpaces, qcSettings, splitLongCues } from '../core/qc.mjs'
 import { TEXT_TOOL_LABELS, transformCueTexts } from '../core/text-tools.mjs'
 import { clampBatchShift, styleUsageCount, uniqueStyleIds } from '../core/batch-edit.mjs'
 import { fontCheckSummary, missingStyleFonts } from '../core/fonts.mjs'
-import { reviewStats } from '../core/review.mjs'
 import { formatTimecode } from '../core/timecode.mjs'
 import { inspectVtt, writeVtt } from '../core/vtt.mjs'
 import { findTextMatches, replaceTextAt, replaceTextMatches } from '../core/text.mjs'
@@ -16,6 +16,7 @@ import { assLayers, bindComposition, fadeOf } from './composition.mjs'
 import { createAssPreview } from './ass-preview.mjs'
 
 const $ = id => document.getElementById(id)
+const startPage = $('start-page')
 const video = $('video')
 const scroll = $('timeline-scroll')
 const zoomBar = $('timeline-zoom')
@@ -53,19 +54,19 @@ let linkMode = false
 let snapping = true
 // 拖动播放头时命中的字幕块边缘，用于显示吸附参考线。
 let playheadSnapTime
+let razorSnapTime
 let time = 0
 let presentedFrameTime = null
 let frameRequest
 let frameGeneration = 0
 let pixelsPerSecond = Number($('zoom').value)
 let drag
+let rangePress
 let dragFrame = 0
 let rows = []
-let reviewCues = []
 let mediaDuration = 0
-// none：没有媒体；missing：工程引用的视频找不到；error：视频无法解码。
-let mediaState = 'none'
 let frameTimes
+let editingGrid
 let frameGap = Infinity
 let rulerFrame
 let fitZoom = false
@@ -113,7 +114,6 @@ let autosaveWrite = null
 let autosaveQueued = false
 let autosaveErrorShown = false
 let pendingEditorDraft = null
-let reviewFilter = false
 const width = timeMs => timeMs * pixelsPerSecond / 1000
 const deltaFor = px => Math.round(px * 1000 / pixelsPerSecond)
 // 标尺刻度按帧率取档：帧、秒、分逐级放大；标签在有帧率时显示「时:分:秒.帧」。
@@ -123,7 +123,7 @@ function rulerFps() {
     const fps = Math.round(1000 / frameGap)
     if (fps >= 1 && fps <= 240) return fps
   }
-  // 空白工程没有媒体，用 30 fps 作为默认时间基准。
+  // 空白项目没有媒体，用 30 fps 作为默认时间基准。
   if (!project.media) return 30
   return null
 }
@@ -164,7 +164,7 @@ function lastCueStartingAt(ordered, time) {
   return found
 }
 
-// 预览时间码：按工程设置显示毫秒 / 非丢帧 / 丢帧；没有帧率时退回毫秒。
+// 预览时间码：按项目设置显示毫秒 / 非丢帧 / 丢帧；没有帧率时退回毫秒。
 function printTimecode(milliseconds) {
   const fps = rulerFps()
   const mode = project.settings?.timecodeFormat ?? 'frames'
@@ -360,8 +360,16 @@ function openMenus(trigger, index = 0) {
 
 function syncMenuState() {
   $('menu-open-media').disabled = $('open-media').disabled
+  const mediaLabel = $('menu-open-media').querySelector('span')
+  const mediaAction = $('open-media').textContent.trim() + '…'
+  if (mediaLabel.textContent !== mediaAction) mediaLabel.textContent = mediaAction
   $('menu-undo').disabled = !undo.length
   $('menu-redo').disabled = !redo.length
+}
+
+const startCommands = new Set(['new-project', 'open-project', 'menu-quit', 'about-app', 'menu-shortcuts', 'menu-homepage'])
+function canUseMenuCommand(id) {
+  return startPage.hidden || startCommands.has(id)
 }
 
 // The native menu uses the same commands and state as the in-window menu.
@@ -376,7 +384,7 @@ if (app.hasInsetWindowControls) {
         if (node.tagName === 'HR') return { separator: true }
         const checked = node.getAttribute('aria-checked')
         return { id: node.id, label: node.querySelector('span')?.textContent || node.textContent.trim(),
-          enabled: !blocked && !node.disabled, accelerator: node.querySelector('kbd')?.textContent.trim(),
+          enabled: !blocked && !node.disabled && canUseMenuCommand(node.id), accelerator: node.querySelector('kbd')?.textContent.trim(),
           ...(checked === null ? {} : { checked: checked === 'true' }) }
       }),
     }))
@@ -387,7 +395,7 @@ if (app.hasInsetWindowControls) {
     if (switchingProject || document.querySelector('dialog[open]')) return
     syncMenuState()
     const button = document.getElementById(id)
-    if (button && button.closest('.menu-popup') && !button.disabled) button.click()
+    if (button && button.closest('.menu-popup') && !button.disabled && canUseMenuCommand(id)) button.click()
   })
   setInterval(updateNativeMenu, 500)
   updateNativeMenu()
@@ -483,7 +491,7 @@ function restore(source, destination) {
   project.media = media
   ensureSelection()
   render()
-  // 撤销/重做会整体替换工程对象，旧查找结果必须按新工程重新解析。
+  // 撤销/重做会整体替换项目对象，旧查找结果必须按新项目重新解析。
   if (!findPanel.hidden) runFind({ reset: false })
   scheduleAutosave()
 }
@@ -500,7 +508,13 @@ function ensureSelection() {
   linkStart = undefined
 }
 
-function reset(next, media, documentHandle = null) {
+function reset(next, media, documentHandle = null, { showStart = false } = {}) {
+  const fromStart = !startPage.hidden
+  const workspace = document.querySelector('.workspace')
+  startPage.hidden = !showStart
+  workspace.hidden = showStart
+  document.body.classList.toggle('show-start-page', showStart)
+  razorSnapTime = undefined
   clearTimeout(autosaveTimer)
   autosaveTimer = 0
   pendingEditorDraft = null
@@ -530,12 +544,14 @@ function reset(next, media, documentHandle = null) {
   scroll.scrollTop = scroll.scrollLeft = 0
   attachVideo(media)
   render()
+  // changeProject releases inert after reset; focus once the workspace is interactive.
+  if (fromStart && !showStart && !workspace.inert) workspace.focus({ preventScroll: true })
 }
 
 function openResult(result) {
   if (!result) return
   reset(result.project, result.media, result.document)
-  status(typeof result.project.media === 'string' && !result.media ? '原视频不可用，请重新定位视频。' : '已打开工程')
+  status(typeof result.project.media === 'string' && !result.media ? '原视频不可用，请重新定位视频。' : '已打开项目')
 }
 
 function attachVideo(reference) {
@@ -560,14 +576,12 @@ function attachVideo(reference) {
   $('media-name').title = label || missingPath || ''
   $('empty-video-message').textContent = missingPath ? '原视频不可用' : ''
   $('empty-video-message').hidden = !missingPath
-  mediaState = reference ? 'loading' : missingPath ? 'missing' : 'none'
   $('open-media').textContent = missingPath ? '重新定位视频' : '打开视频'
   $('play').disabled = true
   video.pause()
   video.hidden = true
   canvas.hidden = true
   $('empty-video').hidden = Boolean(solid)
-  updateEmptyState()
   video.removeAttribute('src')
   if (reference) video.src = reference.url
   if (!solid) video.load()
@@ -591,39 +605,6 @@ function attachVideo(reference) {
   fitPicture()
   updatePreview()
 }
-
-// 空工作区与缺失媒体时的引导：保留居中的品牌字标，操作卡固定在预览底部。
-const emptyActionIds = ['empty-open-media', 'empty-import-subtitles', 'empty-blank-video', 'empty-open-project']
-function updateEmptyState() {
-  const box = $('empty-video')
-  if (!box) return
-  const loading = mediaState === 'loading'
-  $('empty-actions').hidden = loading
-  if (loading) return
-  const missing = mediaState === 'missing'
-  const broken = mediaState === 'error'
-  $('empty-actions-title').textContent = broken ? '重新选择视频' : missing ? '重新定位视频' : '开始制作字幕'
-  $('empty-actions-hint').textContent = broken
-    ? '请重新选择可解码的视频（H.264 / AAC MP4 最稳妥），字幕轨道仍可继续编辑。'
-    : missing
-      ? '重新定位视频后即可继续预览；字幕轨道仍可编辑，保存工程会记住新位置。'
-      : '打开视频，或直接导入 SRT / ASS 字幕；也可以先用空白视频练习打轴。'
-  $('empty-open-media').querySelector('span').textContent = broken ? '重新选择视频…' : missing ? '重新定位视频…' : '打开视频…'
-  for (const id of emptyActionIds) $(id).hidden = false
-  // 与菜单按钮的禁用状态保持一致，项目操作进行中不留下可点但无反应的入口。
-  $('empty-open-media').disabled = $('open-media').disabled
-  $('empty-import-subtitles').disabled = $('import-subtitles').disabled
-  $('empty-blank-video').disabled = $('blank-video').disabled
-  $('empty-open-project').disabled = $('open-project').disabled
-  $('empty-blank-video').hidden = missing || broken
-  $('empty-open-project').hidden = missing || broken
-}
-
-action('empty-open-media', () => $('open-media').click())
-action('empty-import-subtitles', () => $('import-subtitles').click())
-action('empty-blank-video', () => $('blank-video').click())
-action('empty-open-project', () => $('open-project').click())
-action('empty-import', () => $('import-subtitles').click())
 
 function fitPicture() {
   const ar = isSolid() ? solidMedia.width / solidMedia.height :
@@ -663,7 +644,7 @@ const assPreview = createAssPreview($('ass-overlays'), status, updatePreview)
 let previewStyles = project.styles
 let readStylePreview
 let previewDraftKey = ''
-let stylePreviewFrame = 0
+let fitStylePreview
 let previewCueText
 let cuePreviewFrame = 0
 let lastCaptionKey = ''
@@ -706,7 +687,7 @@ function updatePreview() {
   assPreview.draw(captionTime, drag)
   $('timecode').value = printTimecode(time)
   const progress = $('preview-progress')
-  progress.disabled = !hasPicture() || !mediaDuration
+  progress.disabled = !mediaDuration
   progress.value = mediaDuration ? String(Math.max(0, Math.min(1000, time * 1000 / mediaDuration))) : '0'
   updatePlayhead()
   updatePunch()
@@ -764,14 +745,14 @@ function updatePreview() {
     else if (group === 1) node.style.top = 'calc(50% + ' + row * size * 1.24 + 'px)'
     else node.style.bottom = (style ? Math.max(0, Number(property('MarginV')) * scale) : frame.clientHeight * 0.055) + row * size * 1.24 + 'px'
     if (style) {
-      node.style.fontFamily = property('Fontname')
+      previewFontFamily(node, property('Fontname'))
       node.style.color = cssAssColor(property('PrimaryColour'))
       node.style.webkitTextStroke = Math.max(0, Number(property('Outline')) || 0) * scale + 'px ' + cssAssColor(property('OutlineColour'))
       const shadow = Math.max(0, Number(property('Shadow')) || 0) * scale
       node.style.textShadow = shadow ? `${shadow}px ${shadow}px ${cssAssColor(property('BackColour'))}` : 'none'
       node.style.paddingLeft = Math.max(0, Number(property('MarginL')) || 0) * scale + 'px'
       node.style.paddingRight = Math.max(0, Number(property('MarginR')) || 0) * scale + 'px'
-      node.style.fontWeight = Number(property('Bold')) ? 'bold' : 'normal'
+      node.style.fontWeight = assFontWeight(property('Bold'))
       node.style.fontStyle = Number(property('Italic')) ? 'italic' : 'normal'
     }
     return node
@@ -916,7 +897,10 @@ function frameAt(milliseconds) {
   return left
 }
 function editingBoundaries() {
-  return frameBoundaries(frameTimes, mediaDuration)
+  if (!editingGrid || editingGrid.frameTimes !== frameTimes || editingGrid.duration !== mediaDuration) {
+    editingGrid = { frameTimes, duration: mediaDuration, boundaries: frameBoundaries(frameTimes, mediaDuration) }
+  }
+  return editingGrid.boundaries
 }
 
 function seekFrame(milliseconds, direction = 0) {
@@ -1047,17 +1031,9 @@ function render() {
   rows = project.tracks.map(laneLayout)
   renderScriptPanel()
   if (!hasPicture()) time = Math.min(time, timelineEnd())
-  reviewCues = []
-  for (const [rowIndex, row] of rows.entries()) {
-    for (const [cueIndex, cue] of row.ordered.entries()) {
-      if (cue.splitNeedsReview) reviewCues.push({ row, cue, rowIndex, cueIndex })
-    }
-  }
-  $('next-review').hidden = !reviewCues.length
-  $('next-review').textContent = '待校对 ' + reviewCues.length
   const spacer = element('div', 'heading-spacer')
   const headingActions = element('div', 'heading-actions')
-  headingActions.append(headingAddTrack, $('delete-track'))
+  headingActions.append(headingAddTrack)
   spacer.append(element('span', '', '轨道'), headingActions)
   const headings = element('div', 'track-heading-list')
   const lanes = []
@@ -1088,10 +1064,7 @@ function render() {
     visibility.title = locked ? '轨道已锁定' : track.visible ? '隐藏轨道' : '显示轨道'
     visibility.setAttribute('aria-label', visibility.title + ' ' + label)
     visibility.disabled = locked
-    visibility.addEventListener('click', () => {
-      if (track.locked) return
-      edit(() => { track.visible = !track.visible })
-    })
+    visibility.addEventListener('click', () => toggleTrackVisibility(track))
     const lock = element('button', 'lock-button')
     lock.append(icon(locked ? 'lock' : 'unlock'))
     lock.title = locked ? '解锁轨道' : '锁定轨道'
@@ -1116,22 +1089,17 @@ function render() {
   }
   $('track-headings').replaceChildren(spacer, headings, headingResizer)
   $('track-lanes').replaceChildren(...lanes)
-  const cueTotal = rows.reduce((sum, row) => sum + row.ordered.length, 0)
-  $('empty-timeline').hidden = cueTotal > 0
   $('project-stats').textContent = rows.length + ' 条轨道 · ' +
     rows.reduce((sum, row) => sum + row.ordered.length, 0) + ' 条字幕'
-  updateReviewProgress()
   $('undo').disabled = !undo.length
   $('redo').disabled = !redo.length
   refreshTrackControls()
   renderCueForm()
-  updateEmptyState()
   updateProjectTitle()
   renderViewport()
   renderStyleList(true)
   for (const key of ['fade', 'watermark']) $('project-' + key).checked = Boolean(project.settings?.[key])
   $('project-timecode-format').value = project.settings?.timecodeFormat ?? 'frames'
-  applySpellcheckSetting()
   $('project-fade-duration').value = String(project.settings?.fadeDuration ?? 100)
   $('fade-duration-field').hidden = !project.settings?.fade
   const watermarkImage = project.settings?.watermarkImage
@@ -1144,7 +1112,6 @@ function render() {
   $('watermark-y').value = String(watermarkImage?.y ?? 6)
   void syncWatermarkImage()
   applyWatermarkOverlay()
-  if ($('qc-tab').getAttribute('aria-selected') === 'true') renderQcPanel()
   if ($('text-tools-tab').getAttribute('aria-selected') === 'true') updateTextToolSummary()
 }
 
@@ -1159,7 +1126,6 @@ function refreshTrackControls() {
   $('trim-start').disabled = !selectedCue || selectedLocked
   $('trim-end').disabled = !selectedCue || selectedLocked
   $('timeline-delete').disabled = !(selectedCue || selectedCues.size)
-  $('delete-track').disabled = !current || locked
   for (const heading of $('track-headings').querySelectorAll('.track-heading')) {
     const active = heading.dataset.trackId === currentTrack
     heading.classList.toggle('active', active)
@@ -1213,7 +1179,7 @@ function magneticPlayheadTime(milliseconds) {
 
 function updateSnapGuide() {
   const guide = $('snap-guide')
-  const at = drag?.snapTime ?? playheadSnapTime
+  const at = drag?.snapTime ?? playheadSnapTime ?? razorSnapTime
   guide.hidden = at === undefined
   if (!guide.hidden) guide.style.left = width(at) + 'px'
 }
@@ -1274,6 +1240,9 @@ function renderViewport() {
   updatePlayhead()
   const { contentWidth } = timelineView()
   const trackData = $('track-data')
+  const timelineTool = linkMode ? 'select' : toolMode
+  trackData.dataset.timelineTool = timelineTool
+  const splitGrid = timelineTool === 'split' ? editingBoundaries() : null
   trackData.style.width = contentWidth + 'px'
   const timeLimit = timelineEnd()
   trackData.style.setProperty('--timeline-end', width(timeLimit) + 'px')
@@ -1314,7 +1283,7 @@ function renderViewport() {
       if (cue.start > visibleEnd && !drag) break
       const { start, end } = cueTiming(cue, drag)
       if (cue.id !== selected && cue.id !== linkStart && !drag &&
-          (start > visibleEnd || end < visibleStart || (reviewFilter && cue.reviewed === true))) continue
+          (start > visibleEnd || end < visibleStart)) continue
       retained.add(cue.id)
       let block = row.buttons.get(cue.id)
       if (!block) {
@@ -1323,13 +1292,24 @@ function renderViewport() {
         block.dataset.cueId = cue.id
         block.addEventListener('pointerdown', event => startDrag(event, row.track, cue))
         block.addEventListener('pointermove', event => {
+          if (toolMode === 'split' && !linkMode) {
+            const at = cuePointerTime(event, cue)
+            razorSnapTime = !row.track.locked && block.classList.contains('splittable') ? razorSnap(cue, at) : undefined
+            updateSnapGuide()
+          }
           const edge = !linkMode && (drag ? drag.edge : cueEdge(event, cue))
           block.classList.toggle('trim-edge', Boolean(edge))
           block.classList.toggle('trim-start', edge === 'start')
           block.classList.toggle('trim-end', edge === 'end')
         })
-        block.addEventListener('pointerleave', () => block.classList.remove('trim-edge', 'trim-start', 'trim-end'))
-        block.addEventListener('lostpointercapture', event => endDrag(event.pointerId, false))
+        block.addEventListener('pointerleave', () => {
+          block.classList.remove('trim-edge', 'trim-start', 'trim-end')
+          if (razorSnapTime !== undefined) {
+            razorSnapTime = undefined
+            updateSnapGuide()
+          }
+        })
+        block.addEventListener('lostpointercapture', event => finishTimelinePress(event, false))
         block.addEventListener('click', event => {
           if (event.detail === 0) pick(row.track, cue)
         })
@@ -1347,7 +1327,6 @@ function renderViewport() {
       }
       const displayText = row.track.ass || cue.assText ? cue.text.replace(/\{[^}]*\}/g, '') : cue.text
       const linked = linkedIds(project, cue.id).length === 2
-      const title = (cue.splitNeedsReview ? '需手工检查 · ' : '') + displayText
       const label = displayText.replace(/\n/g, ' / ')
       if (block.textContent !== label || Boolean(block.querySelector('svg use[href="#i-link"]')) !== linked) {
         block.replaceChildren(...(linked ? [icon('link'), label] : [label]))
@@ -1355,14 +1334,17 @@ function renderViewport() {
       const durationWidth = width(end - start)
       const dense = durationWidth < DENSE_CUE_WIDTH
       block.title = displayText
-      block.setAttribute('aria-label', title || '空字幕块')
+      block.setAttribute('aria-label', displayText || '空字幕块')
       block.dataset.range = printTime(start, '.') + ' – ' + printTime(end, '.')
       const isSelected = cue.id === selected || cue.id === linkStart || selectedCues.has(cue.id)
       block.classList.toggle('selected', isSelected)
       block.setAttribute('aria-pressed', String(isSelected))
       block.classList.toggle('paired', paired.has(cue.id) && cue.id !== selected)
-      block.classList.toggle('review', Boolean(cue.splitNeedsReview))
       block.classList.toggle('locked', Boolean(row.track.locked))
+      const splitPosition = splitGrid && !row.track.locked && cue.end - cue.start >= 3
+        ? cueSplitPoint(cue, (cue.start + cue.end) / 2, splitGrid).position
+        : undefined
+      block.classList.toggle('splittable', splitPosition > cue.start && splitPosition < cue.end)
       block.classList.toggle('drag-overlap', overlaps?.has(cue.id) ?? false)
       block.classList.toggle('dense', dense)
       const bound = Boolean(bindingGroupOf(cue.id))
@@ -1471,6 +1453,11 @@ function toggleTrackLock(owner) {
   scheduleAutosave()
 }
 
+function toggleTrackVisibility(owner) {
+  if (switchingProject || owner.locked) return
+  edit(() => { owner.visible = !owner.visible })
+}
+
 function pick(track, cue, keepGroup = false) {
   if (track.locked) {
     status('轨道已锁定，解锁后可编辑')
@@ -1537,21 +1524,29 @@ function trimLimits(cues, edge) {
 }
 
 function startDrag(event, track, cue) {
-  if (event.button !== 0 || drag) return
+  if (event.button !== 0 || drag || rangePress || switchingProject) return
+  if (!linkMode && isRangeTool()) {
+    beginRangePress(event, track, cue)
+    return
+  }
   if (track.locked) {
     status('轨道已锁定，解锁后可编辑')
     return
   }
-  if (toolMode === 'split') {
+  if (toolMode === 'split' && !linkMode) {
     event.preventDefault()
-    splitCueAt(track, cue, cue.start + deltaFor(event.clientX - event.currentTarget.getBoundingClientRect().left))
+    const at = cuePointerTime(event, cue)
+    const snapped = razorSnap(cue, at)
+    razorSnapTime = undefined
+    updateSnapGuide()
+    splitCueAt(track, cue, snapped ?? at)
     return
   }
-  if (toolMode === 'select-forward' || toolMode === 'select-backward') {
-    event.preventDefault()
-    selectCueRange(track, cue, toolMode === 'select-forward' ? 'forward' : 'backward')
-    return
-  }
+  if (!linkMode) event.preventDefault()
+  beginCueDrag(event, track, cue)
+}
+
+function beginCueDrag(event, track, cue, skipLocked = false) {
   const edge = cueEdge(event, cue)
   // 多选时移动和裁剪都作用到全部选中块；裁剪时每块按同一个位移调整同一条边。
   const keepGroup = !linkMode && selectedCues.size > 1 && selectedCues.has(cue.id)
@@ -1559,13 +1554,17 @@ function startDrag(event, track, cue) {
   if (linkMode) return
   // 绑定组在 pick 时已经展开进 selectedCues：直接拖任意一个绑定块也要整组移动。
   const group = !linkMode && selectedCues.size > 1 && selectedCues.has(cue.id)
-  event.preventDefault()
   const movingIds = new Set(group ? selectedCues : [cue.id])
   const ids = new Set(movingIds)
   if (!edge) {
     for (const [left, right] of project.links) {
       if (ids.has(left) || ids.has(right)) { ids.add(left); ids.add(right) }
     }
+  }
+  if (skipLocked) {
+    for (const id of ids) if (trackFor(id)?.locked) ids.delete(id)
+    for (const id of movingIds) if (!ids.has(id)) movingIds.delete(id)
+    for (const id of selectedCues) if (trackFor(id)?.locked) selectedCues.delete(id)
   }
   const targets = rows.flatMap(row => row.ordered.filter(item => ids.has(item.id)).map(cue => ({ cue, row })))
   const cues = targets.map(item => item.cue)
@@ -1583,11 +1582,42 @@ function startDrag(event, track, cue) {
     ? requested => Math.max(limits.min, Math.min(limits.max, requested))
     : requested => moveDelta(cues, requested)
   const snapEdges = edge ? [cue[edge]] : [cue.start, cue.end]
-  drag = { pointer: event.pointerId, startX: event.clientX, scrollLeft: scroll.scrollLeft, startY: event.clientY, source: track, sourceRowIndex: rows.findIndex(row => row.track === track),
+  drag = { pointer: event.pointerId, startX: event.clientX, scrollLeft: event.scrollLeft ?? scroll.scrollLeft, startY: event.clientY, source: track, sourceRowIndex: rows.findIndex(row => row.track === track),
     cues, targets, ids, movingIds, edge, grid: editingBoundaries(),
     boundaries, snapEdges, group, overlapRows, minDelta: limit(-Infinity), maxDelta: limit(Infinity), delta: 0, trackDelta: 0 }
   event.currentTarget.focus({ preventScroll: true })
   event.currentTarget.setPointerCapture(event.pointerId)
+}
+
+function isRangeTool() {
+  return toolMode === 'select-forward' || toolMode === 'select-backward'
+}
+
+function beginRangePress(event, owner, cue) {
+  event.preventDefault()
+  const { pointerId, clientX, clientY, currentTarget } = event
+  const at = Math.max(0, deltaFor(clientX - $('track-data').getBoundingClientRect().left))
+  rangePress = { pointerId, clientX, clientY, currentTarget, at, owner, cue,
+    started: performance.now(), scrollLeft: scroll.scrollLeft, tool: toolMode, moved: false }
+  currentTarget.setPointerCapture(pointerId)
+}
+
+function moveRangePress(event) {
+  const press = rangePress
+  if (press?.pointerId !== event.pointerId) return
+  press.moved ||= Math.hypot(event.clientX - press.clientX + scroll.scrollLeft - press.scrollLeft, event.clientY - press.clientY) >= 4
+  if (!press.moved || !press.cue || press.owner.locked || performance.now() - press.started < 250) return
+  rangePress = undefined
+  if (press.currentTarget.isConnected) beginCueDrag(press, press.owner, press.cue, true)
+}
+
+function finishTimelinePress(event, commit) {
+  if (rangePress && rangePress.pointerId === event.pointerId) {
+    const press = rangePress
+    rangePress = undefined
+    if (commit && !press.moved) selectCueRange(press.at, press.tool === 'select-forward', press.owner)
+  }
+  endDrag(event.pointerId, commit)
 }
 
 function findDragSnap(requested) {
@@ -1719,22 +1749,18 @@ function endDrag(pointer, commit) {
 
 function switchTab(tab, preview = true) {
   // 标签组使用 roving tabindex：只有当前标签在 Tab 序列里，方向键在标签间移动。
-  for (const name of ['styles', 'settings', 'qc', 'text-tools', 'cue', 'script']) {
+  for (const name of ['styles', 'settings', 'text-tools', 'cue', 'script']) {
     $(name + '-tab').tabIndex = tab === name ? 0 : -1
   }
-  if ($(tab + '-tab').getAttribute('aria-selected') === 'true') {
-    if (tab === 'qc') renderQcPanel()
-    return
-  }
+  if ($(tab + '-tab').getAttribute('aria-selected') === 'true') return
   if (punch && tab !== 'script') finishPunch()
-  for (const name of ['styles', 'settings', 'qc', 'text-tools', 'cue', 'script']) {
+  for (const name of ['styles', 'settings', 'text-tools', 'cue', 'script']) {
     $(name + '-tab').setAttribute('aria-selected', String(tab === name))
     $(name + '-panel').hidden = tab !== name
   }
   revealTab(tab)
   updateTabPages()
   revealTab(tab)
-  if (tab === 'qc') renderQcPanel()
   if (tab === 'text-tools') updateTextToolSummary()
   if (preview) refreshInspectorPreview()
 }
@@ -1864,10 +1890,11 @@ function recordDraft(form) {
   scheduleAutosave()
 }
 
-function bindDraft(form, drafts, id, rerender) {
-  const fields = [...form.querySelectorAll('input,textarea,select')]
+function bindDraft(form, drafts, id, rerender, fields = [...form.querySelectorAll('input,textarea,select')]) {
   inspectorForms.set(form, { drafts, id, fields, original: fields.map(control => control.value) })
-  for (const [index, value] of drafts.get(id) ?? []) fields[index].value = value
+  for (const [index, value] of drafts.get(id) ?? []) {
+    if (fields[index]) fields[index].value = value
+  }
   recordDraft(form)
   form.querySelector('.discard-draft').onclick = () => {
     drafts.delete(id)
@@ -1877,42 +1904,19 @@ function bindDraft(form, drafts, id, rerender) {
   }
 }
 
-// 选中字幕的即时信息：轨道、时长、语速（去除空白与 ASS 标签后的字数/秒）和链接状态。
-function cuePlainText(text) {
-  return String(text ?? '').replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n')
-}
-function cueStats(cue, values = {}) {
-  const start = Number.isSafeInteger(values.start) ? values.start : cue.start
-  const end = Number.isSafeInteger(values.end) ? values.end : cue.end
-  const text = cuePlainText(values.text ?? cue.text)
-  const duration = Math.max(0, end - start)
-  const chars = text.replace(/\s+/g, '').length
-  return { duration, cps: duration ? chars / (duration / 1000) : 0, chars }
-}
-function updateCueMeta(cue, values) {
+function updateCueMeta(cue, values = {}) {
   const meta = $('cue-meta')
   if (!meta || !cue) return
-  const { duration, cps, chars } = cueStats(cue, values)
+  const start = Number.isSafeInteger(values.start) ? values.start : cue.start
+  const end = Number.isSafeInteger(values.end) ? values.end : cue.end
+  const duration = Math.max(0, end - start)
   const owner = trackFor(cue.id)
   const linked = (project.links ?? []).some(pair => pair.includes(cue.id))
   const bound = Boolean(bindingGroupOf(cue.id))
   $('cue-meta-track').textContent = owner ? trackLabel(owner) : '—'
   $('cue-meta-duration').textContent = (duration / 1000).toFixed(2) + ' 秒'
-  $('cue-meta-cps').textContent = cps.toFixed(1) + ' 字/秒 · ' + chars + ' 字'
-  const warn = duration < 1000 || cps > 17
-  $('cue-meta-cps').classList.toggle('warn', warn)
-  $('cue-meta-cps').title = warn
-    ? (cps > 17 ? '语速超过 17 字/秒，观众可能读不完。' : '时长不足 1 秒，可能来不及阅读。')
-    : '按去除空白与 ASS 标签后的正文字数计算。'
   $('cue-meta-link').textContent = linked ? '已链接' : bound ? '成组' : '未链接'
   $('cue-meta-link').classList.toggle('linked', linked || bound)
-}
-
-function updateReviewProgress() {
-  const stats = reviewStats(project)
-  $('review-progress').textContent = stats.reviewed + '/' + stats.total
-  $('review-progress').title = '已校对 ' + stats.reviewed + '/' + stats.total + ' · 待校对 ' + stats.pending + ' · ' + stats.percent + '%'
-  $('review-filter').setAttribute('aria-pressed', String(reviewFilter))
 }
 
 function renderCueForm() {
@@ -1921,9 +1925,6 @@ function renderCueForm() {
   $('cue-form').hidden = !cue
   $('empty-cue').hidden = Boolean(cue)
   $('cue-meta').hidden = !cue
-  $('complete-review').hidden = !cue?.splitNeedsReview
-  $('toggle-reviewed').hidden = !cue
-  if (cue) $('toggle-reviewed').textContent = cue.reviewed ? '标为待校对' : '标为已校对'
   if (!cue) return
   const locked = Boolean(trackFor(cue.id)?.locked)
   for (const control of $('cue-form').querySelectorAll('input, textarea, select, button')) control.disabled = locked
@@ -1946,101 +1947,137 @@ function renderCueForm() {
   updateCueMeta(cue, {
     start: readTime($('cue-start').value),
     end: readTime($('cue-end').value),
-    text: $('cue-text').value,
   })
 }
 
 const styleSections = [
-  ['字形', [
-    ['Name', '名称', 'text'], ['Fontname', '字体', 'text'],
-    ['Fontsize', '字号', 'number'], ['PrimaryColour', '文字颜色', 'color'],
+  ['基础字形', [
+    ['PrimaryColour', '字色', 'color'], ['Fontsize', '字号', 'number'], ['Fontname', '字体', 'font'],
     ['Bold', '粗体', 'toggle'], ['Italic', '斜体', 'toggle'], ['Underline', '下划线', 'toggle'], ['StrikeOut', '删除线', 'toggle'],
   ]],
   ['描边与阴影', [
-    ['Outline', '描边宽度', 'number'], ['OutlineColour', '描边颜色', 'color'],
-    ['Shadow', '阴影距离', 'number'], ['BackColour', '阴影颜色', 'color'],
+    ['OutlineColour', '描边颜色', 'color'], ['Outline', '描边大小', 'number'],
+    ['BackColour', '阴影颜色', 'color'], ['Shadow', '阴影大小', 'number'],
   ]],
   ['位置与对齐', [
-    ['Alignment', '对齐', 'alignment'], ['MarginV', '垂直边距', 'number'],
-    ['MarginL', '左边距', 'number'], ['MarginR', '右边距', 'number'],
+    ['Alignment', '对齐', 'alignment'],
+    ['MarginL', '左边距', 'number'], ['MarginR', '右边距', 'number'], ['MarginV', '垂直边距', 'number'],
   ]],
-  ['缩放与旋转', [
+  ['其它', [
     ['ScaleX', '横向缩放', 'number'], ['ScaleY', '纵向缩放', 'number'],
-    ['Spacing', '字间距', 'number'], ['Angle', '旋转角度', 'number'],
+    ['Spacing', '字间距', 'number'],
   ]],
 ]
+// 自动保存按索引存储样式草稿，沿用调整界面之前的字段顺序。
+const styleDraftOrder = ['Name', 'Fontname', 'Fontsize', 'PrimaryColour', 'Bold', 'Italic', 'Underline', 'StrikeOut',
+  'Outline', 'OutlineColour', 'Shadow', 'BackColour', 'Alignment', 'MarginV', 'MarginL', 'MarginR',
+  'ScaleX', 'ScaleY', 'Spacing']
+
+const styleColorPicker = createStyleColorPicker($('style-color-picker'), placePopover)
+const styleFontPicker = createStyleFontPicker($('style-font-picker'), placePopover, assPreview.readLocalFontFaces, () => app.installedFonts())
+new ResizeObserver(() => fitStylePreview?.()).observe($('style-editor'))
+
+function styleFontControl(title, previous) {
+  const wrapper = element('div', 'style-field')
+  const button = element('button', 'picker-button style-font-button')
+  const value = element('span')
+  const input = element('input')
+  input.type = 'hidden'
+  input.value = previous ?? ''
+  button.type = 'button'
+  button.setAttribute('aria-haspopup', 'listbox')
+  button.setAttribute('aria-controls', 'style-font-picker')
+  button.setAttribute('aria-expanded', 'false')
+  button.append(value)
+  const sync = () => {
+    value.textContent = input.value || '选择字体'
+    previewFontFamily(value, input.value)
+    button.title = input.value || title
+    button.setAttribute('aria-label', title + '：' + value.textContent)
+  }
+  function openPicker() {
+    styleFontPicker.open(button, input.value, font => {
+      if (font === input.value) return
+      input.value = font
+      sync()
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  button.addEventListener('click', openPicker)
+  button.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown') return
+    event.preventDefault()
+    event.stopPropagation()
+    openPicker()
+  })
+  wrapper.append(element('span', 'field-label', title), button, input)
+  sync()
+  return { wrapper, input, sync }
+}
 
 function styleColorControl(title, previous) {
-  const group = element('div', 'style-color')
-  group.setAttribute('role', 'group')
-  group.setAttribute('aria-label', title)
   const color = readAssColor(previous)
-  const picker = element('input', 'style-swatch')
-  picker.type = 'color'
-  picker.value = color.hex
-  picker.setAttribute('aria-label', '选择' + title)
-  picker.title = '选择' + title
-
-  const hex = element('input', 'style-hex')
-  hex.type = 'text'
-  hex.required = true
-  hex.maxLength = 7
-  hex.pattern = '#?[0-9a-fA-F]{6}'
-  hex.title = '输入六位十六进制颜色，例如 #FFFFFF'
-  hex.spellcheck = false
-  hex.setAttribute('aria-label', title + '十六进制值')
-  const updateHex = () => { hex.value = picker.value.toUpperCase() }
-  picker.addEventListener('input', updateHex)
-  picker.addEventListener('change', updateHex)
-  hex.addEventListener('input', () => {
-    if (hex.validity.valid) picker.value = '#' + hex.value.replace(/^#/, '')
+  const initialOpacity = Math.round((255 - color.alpha) * 1000 / 255) / 10
+  const button = element('button', 'style-swatch-button')
+  button.type = 'button'
+  button.title = '选择' + title
+  button.setAttribute('aria-haspopup', 'dialog')
+  button.setAttribute('aria-controls', 'style-color-picker')
+  button.setAttribute('aria-expanded', 'false')
+  const input = element('input')
+  const hex = element('input')
+  const opacity = element('input')
+  // 保留旧草稿的三个控件索引，弹层本身的控件不进入样式表单。
+  input.type = hex.type = opacity.type = 'hidden'
+  input.value = color.hex
+  hex.value = color.hex.toUpperCase()
+  opacity.value = String(initialOpacity)
+  const getOpacity = () => opacity.value.trim() && Number(opacity.value) >= 0 && Number(opacity.value) <= 100
+    ? Number(opacity.value) : initialOpacity
+  const sync = () => {
+    const percent = getOpacity()
+    button.style.setProperty('--swatch-color', input.value + Math.round(percent * 255 / 100).toString(16).padStart(2, '0'))
+    button.setAttribute('aria-label', title + ' ' + input.value.toUpperCase() + '，不透明度 ' + percent + '%')
+  }
+  button.addEventListener('click', () => {
+    styleColorPicker.open(button, title, { hex: input.value, opacity: getOpacity() }, (value, percent) => {
+      input.value = value.toLowerCase()
+      hex.value = value.toUpperCase()
+      opacity.value = String(percent)
+      sync()
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
   })
-  hex.addEventListener('blur', () => {
-    if (hex.validity.valid) updateHex()
-  })
-  const opacity = element('input', 'style-opacity')
-  opacity.type = 'number'
-  opacity.min = '0'
-  opacity.max = '100'
-  opacity.step = '0.1'
-  opacity.required = true
-  opacity.value = String(Math.round((255 - color.alpha) * 1000 / 255) / 10)
-  opacity.setAttribute('aria-label', title + '不透明度百分比')
-  const opacityLabel = element('label', 'style-opacity-field', '不透明度')
-  opacityLabel.append(opacity, element('span', '', '%'))
-  updateHex()
-  group.append(picker, hex, opacityLabel)
-  return { group, picker }
+  const wrapper = element('div', 'style-field style-color-first')
+  wrapper.append(element('span', 'field-label', title), button, input, hex, opacity)
+  return { wrapper, input, hex, opacity, getOpacity, sync }
 }
 
 function styleControl(key, title, type, previous) {
-  if (type === 'color') {
-    const { group, picker } = styleColorControl(title, previous)
-    const wrapper = element('div', 'style-field')
-    wrapper.append(element('span', 'field-label', title), group)
-    return { wrapper, input: picker }
-  }
+  if (type === 'color') return styleColorControl(title, previous)
+  if (type === 'font') return styleFontControl(title, previous)
   if (type === 'toggle') {
     const wrapper = element('div', 'style-field')
-    wrapper.append(element('span', 'field-label', title))
     const input = element('input')
     input.type = 'hidden'
-    input.value = Number(previous) ? '1' : '0'
-    const button = element('button', 'style-toggle', title === '粗体' ? 'B' : title === '斜体' ? 'I' : title === '下划线' ? 'U' : 'S')
+    input.value = previous || '0'
+    const button = element('button', 'style-toggle')
+    button.append(icon('glyph-' + key.toLowerCase()))
     button.type = 'button'
     button.title = title
     button.setAttribute('aria-label', title)
-    button.setAttribute('aria-pressed', String(input.value === '1'))
+    const syncToggle = () => button.setAttribute('aria-pressed', String(Boolean(Number(input.value))))
+    syncToggle()
     button.addEventListener('click', () => {
-      input.value = input.value === '1' ? '0' : '1'
-      button.setAttribute('aria-pressed', String(input.value === '1'))
+      input.value = Number(input.value) ? '0' : '1'
+      syncToggle()
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     wrapper.append(button, input)
-    return { wrapper, input }
+    return { wrapper, input, sync: syncToggle }
   }
   if (type === 'alignment') {
-    const wrapper = element('div', 'style-field')
+    const wrapper = element('div', 'style-field style-alignment')
     wrapper.append(element('span', 'field-label', title))
     const input = element('input')
     input.type = 'hidden'
@@ -2049,6 +2086,9 @@ function styleControl(key, title, type, previous) {
     grid.setAttribute('role', 'group')
     grid.setAttribute('aria-label', title)
     const names = ['左下', '居中靠下', '右下', '左中', '居中', '右中', '左上', '居中靠上', '右上']
+    const syncAlignment = () => {
+      for (const other of grid.children) other.setAttribute('aria-pressed', String(other.dataset.value === input.value))
+    }
     // 宫格按视觉顺序排：上排 7-9，中排 4-6，下排 1-3。
     for (const value of [7, 8, 9, 4, 5, 6, 1, 2, 3]) {
       const cell = element('button', 'alignment-cell')
@@ -2056,16 +2096,16 @@ function styleControl(key, title, type, previous) {
       cell.dataset.value = String(value)
       cell.title = names[value - 1]
       cell.setAttribute('aria-label', names[value - 1])
-      cell.setAttribute('aria-pressed', String(String(value) === input.value))
       cell.addEventListener('click', () => {
         input.value = String(value)
-        for (const other of grid.children) other.setAttribute('aria-pressed', String(other.dataset.value === input.value))
+        syncAlignment()
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
       grid.append(cell)
     }
+    syncAlignment()
     wrapper.append(grid, input)
-    return { wrapper, input }
+    return { wrapper, input, sync: syncAlignment }
   }
   const wrapper = element('label', 'style-field', title)
   const input = element('input')
@@ -2080,17 +2120,22 @@ function styleControl(key, title, type, previous) {
   return { wrapper, input }
 }
 
-function styleFieldValue(input, previous) {
-  if (input.type !== 'color') return input.value.trim()
-  const opacity = input.parentElement.querySelector('.style-opacity').valueAsNumber
-  const alpha = Math.round((100 - opacity) * 255 / 100)
+function styleFieldValue({ input, getOpacity }, previous) {
+  if (!getOpacity) return input.value.trim()
+  const alpha = Math.round((100 - getOpacity()) * 255 / 100)
   const old = readAssColor(previous)
   if (input.value === old.hex && alpha === old.alpha) return previous?.trim()
   const [red, green, blue] = input.value.slice(1).match(/../g)
   return '&H' + (alpha.toString(16).padStart(2, '0') + blue + green + red).toUpperCase()
 }
 
-// 样式编辑器顶部的实时预览：无背景、无边框，只渲染当前样式的文字。
+function assFontWeight(value) {
+  const weight = Number(value)
+  if (weight >= 100 && weight <= 900) return String(weight)
+  return weight === -1 || weight === 1 ? '700' : '400'
+}
+
+// 样式编辑器顶部的实时文字预览。
 function applyStylePreview(style) {
   const node = $('style-editor')?.querySelector('.style-preview-text')
   if (!node || !style) return
@@ -2098,35 +2143,36 @@ function applyStylePreview(style) {
   const size = Number(property('Fontsize')) || 36
   const shown = Math.max(12, Math.min(40, size))
   const ratio = Math.min(1, 40 / Math.max(12, size))
-  node.style.fontFamily = property('Fontname') || ''
+  previewFontFamily(node, property('Fontname'))
   node.style.fontSize = shown + 'px'
   node.style.color = cssAssColor(property('PrimaryColour'))
-  node.style.webkitTextStroke = Math.max(0, Number(property('Outline')) || 0) * ratio + 'px ' + cssAssColor(property('OutlineColour'))
+  const outline = Math.max(0, Number(property('Outline')) || 0) * ratio
+  node.style.webkitTextStroke = outline + 'px ' + cssAssColor(property('OutlineColour'))
   const shadow = (Number(property('Shadow')) || 0) * ratio
   node.style.textShadow = shadow > 0 ? shadow + 'px ' + shadow + 'px ' + cssAssColor(property('BackColour')) : 'none'
-  node.style.fontWeight = Number(property('Bold')) ? 'bold' : 'normal'
+  node.style.fontWeight = assFontWeight(property('Bold'))
   node.style.fontStyle = Number(property('Italic')) ? 'italic' : 'normal'
   node.style.textDecoration = [Number(property('Underline')) && 'underline', Number(property('StrikeOut')) && 'line-through'].filter(Boolean).join(' ')
   node.style.letterSpacing = (Number(property('Spacing')) || 0) * .4 + 'px'
   const rotation = -(Number(property('Angle')) || 0)
   const scaleX = (Number(property('ScaleX')) || 100) / 100
   const scaleY = (Number(property('ScaleY')) || 100) / 100
-  // 预览文字按面板宽度等比缩小；ScaleX/ScaleY 也计入，避免放大样式被右侧裁掉。
+  const radians = rotation * Math.PI / 180
+  const cosine = Math.abs(Math.cos(radians))
+  const sine = Math.abs(Math.sin(radians))
+  const edge = Math.max(outline, shadow)
   const fit = () => {
     const box = node.parentElement
-    if (!node.isConnected || !box) return
-    const available = Math.max(48, box.clientWidth - 16)
-    const natural = node.scrollWidth
-    const ratio = natural > 0 && scaleX > 0 ? Math.min(1, available / (natural * scaleX)) : 1
-    node.style.transform = 'rotate(' + rotation + 'deg) scale(' + scaleX * ratio + ', ' + scaleY * ratio + ')'
+    if (!box?.clientWidth || fitStylePreview !== fit) return
+    const width = (node.offsetWidth + 2 * edge) * Math.abs(scaleX)
+    const height = (node.offsetHeight + 2 * edge) * Math.abs(scaleY)
+    const fitted = Math.min(1, (box.clientWidth - 16) / (width * cosine + height * sine),
+      (box.clientHeight - 24) / (width * sine + height * cosine))
+    node.style.transform = 'rotate(' + rotation + 'deg) scale(' + scaleX * fitted + ', ' + scaleY * fitted + ')'
   }
+  fitStylePreview = fit
   fit()
-  cancelAnimationFrame(stylePreviewFrame)
-  stylePreviewFrame = requestAnimationFrame(fit)
-  document.fonts?.ready?.then(() => {
-    cancelAnimationFrame(stylePreviewFrame)
-    stylePreviewFrame = requestAnimationFrame(fit)
-  })?.catch(() => {})
+  document.fonts.ready.then(fit)
 }
 
 function refreshInspectorPreview(projectChanged = false) {
@@ -2154,6 +2200,8 @@ function refreshInspectorPreview(projectChanged = false) {
 }
 
 function renderStyleList(projectChanged = false) {
+  styleColorPicker.close()
+  styleFontPicker.close()
   const styles = project.styles
   const nameCounts = new Map()
   for (const style of styles) {
@@ -2167,6 +2215,7 @@ function renderStyleList(projectChanged = false) {
   editor.hidden = !style
   editor.replaceChildren()
   readStylePreview = undefined
+  fitStylePreview = undefined
   if (!style) {
     list.replaceChildren(...styles.map(item => {
       const name = styleName(item)
@@ -2178,12 +2227,12 @@ function renderStyleList(projectChanged = false) {
       const alignment = Number(property('Alignment')) || 2
       preview.style.justifyContent = ['flex-start', 'center', 'flex-end'][(alignment - 1) % 3]
       preview.style.alignItems = ['flex-end', 'center', 'flex-start'][Math.floor((alignment - 1) / 3)]
-      text.style.fontFamily = property('Fontname') || ''
+      previewFontFamily(text, property('Fontname'))
       // 样例块只有 64 像素宽，字号上限压到 16 像素，避免大字号样式把文字裁掉。
       text.style.fontSize = Math.max(9, Math.min(16, (Number(property('Fontsize')) || 36) / 2.9)) + 'px'
       text.style.color = cssAssColor(property('PrimaryColour'))
       text.style.webkitTextStroke = Math.min(2, Math.max(0, Number(property('Outline')) || 0) / 3) + 'px ' + cssAssColor(property('OutlineColour'))
-      text.style.fontWeight = Number(property('Bold')) ? 'bold' : 'normal'
+      text.style.fontWeight = assFontWeight(property('Bold'))
       text.style.fontStyle = Number(property('Italic')) ? 'italic' : 'normal'
       text.style.textDecoration = [Number(property('Underline')) && 'underline', Number(property('StrikeOut')) && 'line-through'].filter(Boolean).join(' ')
       text.style.transform = `rotate(${-(Number(property('Angle')) || 0)}deg) scale(${(Number(property('ScaleX')) || 100) / 100}, ${(Number(property('ScaleY')) || 100) / 100})`
@@ -2195,7 +2244,7 @@ function renderStyleList(projectChanged = false) {
       row.title = name
       if (nameCounts.get(name) > 1) {
         const index = project.tracks.findIndex(track => track.id === item.trackId)
-        const source = index < 0 ? '工程样式' : `${trackLabel(project.tracks[index])} · ${project.tracks[index].ass?.sourceName ?? project.tracks[index].name}`
+        const source = index < 0 ? '项目样式' : `${trackLabel(project.tracks[index])} · ${project.tracks[index].ass?.sourceName ?? project.tracks[index].name}`
         label.append(element('small', 'style-list-source', source))
         row.title = `${name} · ${source}`
       }
@@ -2215,16 +2264,28 @@ function renderStyleList(projectChanged = false) {
     return
   }
   const form = element('form', 'style-form')
-  const inputs = new Map()
+  const nameControl = styleControl('Name', '名称', 'text', styleName(style))
+  nameControl.input.classList.add('style-editor-name')
+  nameControl.input.setAttribute('aria-label', '样式名称')
+  const inputs = new Map([['Name', nameControl]])
   for (const [heading, fields] of styleSections) {
     const section = element('fieldset', 'style-section')
     section.append(element('legend', '', heading))
-    const grid = element('div', 'columns')
+    const grid = element('div', 'style-grid')
+    const toggles = element('div', 'style-toggles')
     for (const [key, title, type] of fields) {
       const control = styleControl(key, title, type, field(style.fields, key)?.trim())
-      inputs.set(key, control.input)
-      grid.append(control.wrapper)
+      inputs.set(key, control)
+      if (type === 'toggle') toggles.append(control.wrapper)
+      else grid.append(control.wrapper)
     }
+    if (toggles.childElementCount) {
+      grid.classList.add('style-glyph-grid')
+      toggles.setAttribute('role', 'group')
+      toggles.setAttribute('aria-label', '字形样式')
+      grid.append(toggles)
+    }
+    if (fields[0][0] === 'OutlineColour') grid.classList.add('style-effects-grid')
     section.append(grid)
     form.append(section)
   }
@@ -2236,7 +2297,7 @@ function renderStyleList(projectChanged = false) {
   apply.type = 'submit'
   // 删除是破坏性操作，和右侧的取消/保存分开，避免误点。
   const head = element('div', 'style-editor-head')
-  head.append(back, element('strong', 'style-editor-name', styleName(style)), styleDeleteButton(style))
+  head.append(back, nameControl.input, styleDeleteButton(style))
   const tail = element('div', 'style-editor-tail')
   tail.append(discard, apply)
   actions.append(head, tail)
@@ -2246,8 +2307,8 @@ function renderStyleList(projectChanged = false) {
   actions.after(preview)
   form.addEventListener('submit', event => {
     event.preventDefault()
-    const name = inputs.get('Name').value.trim()
-    const font = inputs.get('Fontname').value.trim()
+    const name = nameControl.input.value.trim()
+    const font = inputs.get('Fontname').input.value.trim()
     if (!name || !font || /[,\r\n\0]/.test(name + font)) {
       status('名称和字体不能为空或包含逗号。')
       return
@@ -2256,7 +2317,7 @@ function renderStyleList(projectChanged = false) {
     const conflicts = name !== previousName && project.styles.some(item =>
       item.id !== style.id && styleName(item).toLowerCase() === name.toLowerCase())
     if (conflicts) {
-      status('样式名称必须全工程唯一。')
+      status('样式名称必须全项目唯一。')
       return
     }
     const cueEdits = []
@@ -2288,9 +2349,9 @@ function renderStyleList(projectChanged = false) {
         cue.text = text
         if (keepDefault) cue.style = style.id
       }
-      for (const [key, input] of inputs) {
+      for (const [key, control] of inputs) {
         const old = field(style.fields, key)
-        const value = styleFieldValue(input, old)
+        const value = styleFieldValue(control, old)
         if (value !== old?.trim()) setField(style.fields, key, value)
       }
     })
@@ -2300,16 +2361,20 @@ function renderStyleList(projectChanged = false) {
   })
   editor.append(form)
   applyStylePreview(style)
-  bindDraft(form, styleDrafts, style.id, renderStyleList)
+  const draftFields = styleDraftOrder.flatMap(key => {
+    const { input, hex, opacity } = inputs.get(key)
+    return opacity ? [input, hex, opacity] : [input]
+  })
+  bindDraft(form, styleDrafts, style.id, renderStyleList, draftFields)
+  for (const control of inputs.values()) control.sync?.()
   readStylePreview = () => {
     let fields
-    for (const [key, input] of inputs) {
+    for (const [key, control] of inputs) {
       // Keep the committed name so ASS inline style references still resolve.
       if (key === 'Name') continue
-      const controls = input.type === 'color' ? [...input.parentElement.querySelectorAll('input')] : [input]
-      if (controls.some(control => !control.validity.valid)) continue
+      if (!control.input.validity.valid) continue
       const old = field(style.fields, key)
-      const value = styleFieldValue(input, old)
+      const value = styleFieldValue(control, old)
       if (!value || value === old?.trim() || (key === 'Fontname' && /[,\r\n]/.test(value))) continue
       fields ??= { ...style.fields }
       setField(fields, key, value)
@@ -2421,25 +2486,6 @@ function createStyle(source) {
     project.styles.push(style)
     selectedStyle = source ? undefined : style.id
   })
-}
-
-function updateSplitPreview() {
-  const current = track()
-  if (!current) return
-  const reverse = $('split-order').value === 'reverse'
-  const entries = inspectTrackSplit(project, current)
-  const pairs = entries.filter(entry => entry.lines)
-  const exceptions = entries.filter(entry => entry.reason)
-  $('split-summary').textContent = `${pairs.length} 条可拆分 · ${exceptions.length} 条原文保留在上轨`
-  $('split-dialog').querySelector('button[value="confirm"]').disabled = !pairs.length
-  const examples = [...pairs.slice(0, 3), ...exceptions.slice(0, 3)].map(({ cue, lines, reason }) => {
-    const section = element('div', reason ? 'split-entry split-exception' : 'split-entry')
-    const timestamp = `${printTime(cue.start, '.')} – ${printTime(cue.end, '.')}`
-    const detail = lines ? `上轨 ${lines[reverse ? 1 : 0]}\n下轨 ${lines[reverse ? 0 : 1]}` : `${reason}\n${cue.text}`
-    section.append(element('span', 'split-time', timestamp), element('p', '', detail))
-    return section
-  })
-  $('split-preview').replaceChildren(...examples)
 }
 
 async function canDecodeVideo(reference) {
@@ -2641,7 +2687,7 @@ function shiftDeltaValue() {
     const frames = Number($('shift-frames').value)
     if (!Number.isInteger(frames)) return { error: '请输入整数帧数。' }
     const fps = Number.isFinite(frameGap) && frameGap > 0 ? 1000 / frameGap : rulerFps()
-    if (!fps) return { error: '当前工程没有帧率信息，无法按帧平移。' }
+    if (!fps) return { error: '当前项目没有帧率信息，无法按帧平移。' }
     return { delta: Math.round(frames * 1000 / fps), frames, fps: Math.round(fps * 1000) / 1000 }
   }
   const value = $('shift-time').value.trim()
@@ -3133,104 +3179,8 @@ for (const dialog of document.querySelectorAll('dialog')) {
   findDialogObserver.observe(dialog, { attributes: true, attributeFilter: ['open'] })
 }
 
-// —— 质量检查 ——
-const qcTypeLabels = {
-  cps: '语速', short: '过短', long: '过长', empty: '空正文',
-  trailing: '行尾空格', blank: '空行', overlap: '重叠', punctuation: '标点',
-}
-
-function renderQcPanel() {
-  if ($('qc-panel').hidden) return
-  const settings = qcSettings(project)
-  $('qc-cps').value = String(settings.cps)
-  $('qc-min').value = String(settings.minDuration / 1000)
-  $('qc-max').value = String(settings.maxDuration / 1000)
-  const { issues, counts } = analyzeProject(project, settings)
-  const detail = Object.entries(counts).map(([type, count]) => (qcTypeLabels[type] ?? type) + ' ' + count).join(' · ')
-  $('qc-summary').textContent = issues.length ? issues.length + ' 个问题 · ' + detail : '没有发现问题'
-  $('qc-count').hidden = !issues.length
-  $('qc-count').textContent = issues.length > 99 ? '99+' : String(issues.length)
-  $('qc-empty').hidden = issues.length > 0
-  $('qc-fix-trailing').disabled = !counts.trailing
-  $('qc-fix-short').disabled = !counts.short
-  $('qc-fix-split').disabled = !counts.long
-  const rows = []
-  for (const issue of issues.slice(0, 200)) {
-    const owner = project.tracks.find(track => track.id === issue.trackId)
-    if (!owner) continue
-    const row = element('button', 'qc-issue')
-    row.type = 'button'
-    const badge = element('span', 'qc-badge ' + issue.type, qcTypeLabels[issue.type] ?? issue.type)
-    const text = element('span', 'qc-issue-text', issue.message)
-    const meta = element('span', 'qc-issue-meta', trackLabel(owner) + ' · ' + printTime(issue.start, '.'))
-    row.append(badge, text, meta)
-    row.addEventListener('click', () => locateQcIssue(issue))
-    rows.push(row)
-  }
-  if (issues.length > 200) rows.push(element('p', 'muted', '其余 ' + (issues.length - 200) + ' 条未列出，请先修复当前问题。'))
-  $('qc-list').replaceChildren(...rows)
-}
-
-function locateQcIssue(issue) {
-  const cue = findCue(project, issue.cueId)
-  const owner = cue && trackFor(cue.id)
-  if (!cue || !owner) {
-    renderQcPanel()
-    return
-  }
-  if (owner.locked) {
-    status('轨道已锁定，解锁后可定位', 'warn')
-    return
-  }
-  if (linkMode) setLinkMode(false)
-  pick(owner, cue)
-  seek(cue.start)
-  revealTimelinePosition(cue.start)
-  renderViewport()
-  switchTab('qc')
-}
-
-function runQcFix(fix, label) {
-  if (hasPendingForm() || editorOpen()) {
-    status('请先应用或取消字幕修改，再批量修复', 'warn')
-    return
-  }
-  let result
-  edit(() => { result = fix() })
-  const skipped = result.skipped ? ' · 跳过 ' + result.skipped + ' 条' : ''
-  status(label + '：' + result.fixed + ' 条' + skipped, result.fixed ? 'success' : 'warn')
-}
-
-function applyQcThreshold(key, value) {
-  const next = { ...qcSettings(project) }
-  if (!Number.isFinite(value)) {
-    renderQcPanel()
-    return
-  }
-  if (key === 'cps') next.cps = Math.max(1, Math.min(60, Math.round(value)))
-  if (key === 'minDuration') next.minDuration = Math.max(0, Math.min(10000, Math.round(value)))
-  if (key === 'maxDuration') next.maxDuration = Math.max(1000, Math.min(60000, Math.round(value)))
-  if (next.maxDuration < next.minDuration) {
-    status('最长时长不能短于最短时长', 'warn')
-    renderQcPanel()
-    return
-  }
-  edit(() => {
-    project.settings = { fade: false, watermark: false, fadeDuration: 100, ...project.settings, qc: next }
-  })
-}
-
-action('qc-tab', () => switchTab('qc'))
-action('text-tools-tab', () => switchTab('text-tools'))
-action('qc-refresh', () => renderQcPanel())
-action('qc-fix-trailing', () => runQcFix(() => fixTrailingSpaces(project), '已去除行尾空格'))
-action('qc-fix-short', () => runQcFix(() => extendShortCues(project), '已延长过短字幕'))
-action('qc-fix-split', () => runQcFix(() => splitLongCues(project), '已拆分过长字幕'))
-$('qc-cps').addEventListener('change', event => applyQcThreshold('cps', Number(event.target.value)))
-$('qc-min').addEventListener('change', event => applyQcThreshold('minDuration', Number(event.target.value) * 1000))
-$('qc-max').addEventListener('change', event => applyQcThreshold('maxDuration', Number(event.target.value) * 1000))
-
 // —— 文本工具 ——
+action('text-tools-tab', () => switchTab('text-tools'))
 function textToolEntries() {
   const scope = $('text-scope').value
   if (scope === 'selected') {
@@ -3500,7 +3450,7 @@ window.addEventListener('keyup', event => {
 })
 window.addEventListener('blur', () => { if (punch) finishPunch() })
 function updateProjectTitle() {
-  const name = projectDocument?.name ?? (projectDisplayName || '未命名工程')
+  const name = projectDocument?.name ?? (projectDisplayName || '未命名项目')
   const modified = dirty() || hasPendingForm()
   $('save-project').title = name + (modified ? '（有未保存修改）' : '')
   const titled = Boolean(projectDocument || projectDisplayName)
@@ -3510,9 +3460,9 @@ function updateProjectTitle() {
 async function withProjectOperation(callback) {
   if (projectBusy) return
   projectBusy = true
-  const controls = ['new-project', 'open-project', 'recent-projects', 'save-project',
+  const controls = ['new-project', 'open-project', 'close-project', 'recent-projects', 'save-project',
     'save-project-as', 'open-media', 'blank-video', 'import-subtitles', 'import-script', 'script-import',
-    'empty-open-media', 'empty-import-subtitles', 'empty-blank-video', 'empty-open-project']
+    'start-new-project', 'start-open-project']
   for (const id of controls) $(id).disabled = true
   try {
     await callback()
@@ -3524,7 +3474,7 @@ async function withProjectOperation(callback) {
 
 function askBeforeChangingProject() {
   const dialog = $('project-change-dialog')
-  const pending = hasPendingForm()
+  const pending = hasPendingForm() || Boolean(currentEditorDraft())
   $('project-change-detail').hidden = !pending
   if (pending) dialog.setAttribute('aria-describedby', 'project-change-detail')
   else dialog.removeAttribute('aria-describedby')
@@ -3538,31 +3488,51 @@ function askBeforeChangingProject() {
 
 function changeProject(callback) {
   return withProjectOperation(async () => {
+    rangePress = undefined
     endDrag(drag?.pointer, false)
-    closeCueEditor(false)
     const workspace = document.querySelector('.workspace')
+    const fromStart = !startPage.hidden
     switchingProject = true
     workspace.inert = true
     try {
-      if (dirty() || hasPendingForm()) {
+      if (dirty() || hasPendingForm() || currentEditorDraft()) {
         const choice = await askBeforeChangingProject()
         if (choice === 'cancel' || (choice === 'save' && !await writeCurrentProject(false))) return
-        // 用户明确放弃旧工程的修改时才清理旧自动保存；保存成功由 writeCurrentProject 清理。
+        // 用户明确放弃旧项目的修改时才清理旧自动保存；保存成功由 writeCurrentProject 清理。
         if (choice === 'discard') clearAutosave()
       }
+      closeCueEditor(false)
       await callback()
     } finally {
       switchingProject = false
       workspace.inert = false
+      if (fromStart && startPage.hidden) workspace.focus({ preventScroll: true })
     }
   })
 }
 
 action('new-project', () => changeProject(() => {
   reset(newWorkspaceProject(), null)
-  status('已新建工程')
+  status('已新建项目')
 }))
 action('open-project', () => changeProject(async () => openResult(await app.openProject())).catch(error => status(errorText(error), 'error')))
+action('close-project', async () => {
+  if (!startPage.hidden) return
+  await changeProject(async () => {
+    pausePlayback()
+    await app.closeProject()
+    clearAutosave()
+    clipboard = undefined
+    setPreviewMaximized(false)
+    setToolMode('select')
+    reset(newWorkspaceProject(), null, null, { showStart: true })
+    status('就绪')
+    await refreshStartRecents(true)
+  })
+  if (!startPage.hidden) $('start-new-project').focus({ preventScroll: true })
+})
+action('start-new-project', () => $('new-project').click())
+action('start-open-project', () => $('open-project').click())
 function recentTimeLabel(openedAt) {
   if (!Number.isFinite(openedAt) || openedAt <= 0) return ''
   const date = new Date(openedAt)
@@ -3582,12 +3552,22 @@ function recentTimeLabel(openedAt) {
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + clock
 }
 
-action('recent-projects', () => withProjectOperation(async () => {
-  const entries = (await app.recentProjects())
+async function recentEntries() {
+  return (await app.recentProjects())
     .map(item => typeof item === 'string' ? { file: item, openedAt: 0 } : item)
-    .filter(item => item?.file)
-  const dialog = $('recent-dialog')
-  const rows = entries.map(({ file, openedAt }) => {
+    .filter(item => typeof item?.file === 'string' && item.file)
+}
+
+function recentSizeLabel(bytes) {
+  if (bytes == null) return '—'
+  if (bytes < 1024) return bytes + ' B'
+  const power = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)))
+  return (bytes / 1024 ** power).toLocaleString('zh-CN', { maximumFractionDigits: 1 }) +
+    ' ' + ['B', 'KB', 'MB', 'GB'][power]
+}
+
+function recentProjectButtons(entries, { beforeOpen, showDetails = false } = {}) {
+  return entries.map(({ file, openedAt, bytes }) => {
     const name = file.split(/[\\/]/).pop()
     const folder = file.slice(0, Math.max(0, file.length - name.length)).replace(/[\\/]$/, '')
     const button = element('button', 'recent-item')
@@ -3595,19 +3575,67 @@ action('recent-projects', () => withProjectOperation(async () => {
     button.title = file
     const text = element('div', 'recent-item-text')
     text.append(element('span', 'recent-item-name', name), element('span', 'recent-item-path', folder))
-    button.append(text, element('span', 'recent-item-time', recentTimeLabel(openedAt)))
+    button.append(text)
+    if (showDetails) button.append(element('span', 'recent-item-kind', 'SubX 项目'))
+    button.append(element('span', 'recent-item-time', recentTimeLabel(openedAt)))
+    if (showDetails) button.append(element('span', 'recent-item-size', recentSizeLabel(bytes)))
     button.addEventListener('click', () => {
-      dialog.close()
-      changeProject(async () => openResult(await app.openProject(file))).catch(error => status(errorText(error), 'error'))
+      beforeOpen?.()
+      changeProject(async () => openResult(await app.openProject(file))).catch(error => {
+        status(errorText(error), 'error')
+        if (!startPage.hidden) void refreshStartRecents()
+      })
     })
     return button
   })
-  $('recent-list').replaceChildren(...(rows.length ? rows : [element('p', 'muted', '暂无最近工程')]))
+}
+
+const startPageSize = 6
+let startRecents = []
+let startPageNumber = 1
+
+function renderStartRecentPage(page, focusPage = false) {
+  const count = Math.ceil(startRecents.length / startPageSize)
+  startPageNumber = Math.max(1, Math.min(page, count))
+  const offset = (startPageNumber - 1) * startPageSize
+  const rows = recentProjectButtons(startRecents.slice(offset, offset + startPageSize), { showDetails: true }).map(button => {
+    const row = element('li')
+    row.append(button)
+    return row
+  })
+  $('start-recent-list').replaceChildren(...rows)
+  $('start-recent-empty').hidden = count > 0
+  $('start-pagination').hidden = count <= 1
+  $('start-prev').disabled = startPageNumber === 1
+  $('start-next').disabled = startPageNumber >= count
+  $('start-pages').replaceChildren(...Array.from({ length: count }, (_, index) => {
+    const number = index + 1
+    const button = element('button', '', String(number))
+    button.type = 'button'
+    button.setAttribute('aria-label', '第 ' + number + ' 页')
+    if (number === startPageNumber) button.setAttribute('aria-current', 'page')
+    button.addEventListener('click', () => renderStartRecentPage(number, true))
+    return button
+  }))
+  if (focusPage) $('start-pages').querySelector('[aria-current="page"]')?.focus({ preventScroll: true })
+}
+
+async function refreshStartRecents(resetPage = false) {
+  startRecents = await recentEntries().catch(() => [])
+  renderStartRecentPage(resetPage ? 1 : startPageNumber)
+}
+action('start-prev', () => renderStartRecentPage(startPageNumber - 1, true))
+action('start-next', () => renderStartRecentPage(startPageNumber + 1, true))
+
+action('recent-projects', () => withProjectOperation(async () => {
+  const dialog = $('recent-dialog')
+  const buttons = recentProjectButtons(await recentEntries(), { beforeOpen: () => dialog.close() })
+  $('recent-list').replaceChildren(...(buttons.length ? buttons : [element('p', 'muted', '暂无最近项目')]))
   dialog.showModal()
 }))
 async function writeCurrentProject(saveAs) {
   if (hasPendingForm()) {
-    status('请先应用字幕修改或保存样式，再保存工程。')
+    status('请先应用字幕修改或保存样式，再保存项目。')
     return false
   }
   const saving = { revision, media: project.media }
@@ -3623,7 +3651,7 @@ async function writeCurrentProject(saveAs) {
       savedVersion = saving
       updateProjectTitle()
       if (!dirty() && !hasPendingForm() && !currentEditorDraft()) clearAutosave()
-      status(dirty() || hasPendingForm() ? '已写入工程，仍有尚未保存的修改' : '已保存工程')
+      status(dirty() || hasPendingForm() ? '已写入项目，仍有尚未保存的修改' : '已保存项目')
     }
   } finally {
     projectSavePending = false
@@ -3721,11 +3749,16 @@ function applyPendingEditorDraft() {
   }
 }
 const recoverDialog = $('recover-dialog')
+function recoveryDocumentName(name) {
+  // 旧版本的自动保存可能仍用旧的未命名项目占位符。
+  return name === '未命名工程' || name === '未命名项目' ? '' : name
+}
 async function initializeAutosave() {
   const info = await app.autosaveInfo().catch(() => null)
   if (!info) return
   const when = info.savedAt ? new Date(info.savedAt).toLocaleString('zh-CN', { hour12: false }) : ''
-  const name = info.documentName && info.documentName !== '未命名工程' ? '（' + info.documentName + '）' : ''
+  const documentName = recoveryDocumentName(info.documentName)
+  const name = documentName ? '（' + documentName + '）' : ''
   $('recover-message').textContent = '发现 ' + (when ? when + ' ' : '') + '的自动保存' + name +
     '。恢复后可继续编辑；保存时请另存为。'
   $('recover-error').hidden = true
@@ -3741,14 +3774,15 @@ $('recover-restore').addEventListener('click', async () => {
     const result = await app.autosaveRestore()
     if (!result) throw new Error('自动保存已损坏，无法恢复。')
     reset(result.project, result.media, null)
-    projectDisplayName = result.documentName ? result.documentName + '（恢复）' : '恢复的工程'
+    const documentName = recoveryDocumentName(result.documentName)
+    projectDisplayName = documentName ? documentName + '（恢复）' : '恢复的项目'
     restoreDrafts(result.drafts)
     savedVersion = { revision: Symbol(), media: project.media }
     updateProjectTitle()
     render()
     applyPendingEditorDraft()
     recoverDialog.close()
-    status('已恢复自动保存的工程，请另存为', 'warn')
+    status('已恢复自动保存的项目，请另存为', 'warn')
     scheduleAutosave()
   } catch (error) {
     $('recover-error').textContent = errorText(error)
@@ -3803,7 +3837,7 @@ async function saveThenClose() {
   if (!quitDialog.open || quitDialogBusy) return
   setQuitDialogBusy(true)
   hideQuitDialog()
-  status('正在保存工程…')
+  status('正在保存项目…')
   let saved = false
   let failure = ''
   try {
@@ -3822,7 +3856,7 @@ async function saveThenClose() {
   if (closeNeedsConfirmation()) {
     suppressClosePrompt()
     app.cancelClose()
-    status('工程已保存，但仍有尚未保存的修改', 'warn')
+    status('项目已保存，但仍有尚未保存的修改', 'warn')
     showQuitDialog()
     return
   }
@@ -3856,7 +3890,7 @@ quitDialog.addEventListener('cancel', event => {
 })
 quitDialog.addEventListener('close', () => setQuitDialogBusy(false))
 
-// 访达双击工程文件：和「最近工程」走同一条打开路径，未保存内容仍会先询问。
+// 访达双击项目文件：和「最近项目」走同一条打开路径，未保存内容仍会先询问。
 app.onOpenPath?.(path => {
   changeProject(async () => openResult(await app.openProjectPath(path))).catch(error => status(errorText(error), 'error'))
 })
@@ -4296,11 +4330,11 @@ function pasteTimelineCue() {
   status('已粘贴字幕到「' + trackLabel(target) + '」')
 }
 
-function selectTrackCues() {
-  const owner = track()
-  if (!owner?.cues.length) return
+function selectTrackCues(owner = track()) {
+  if (!owner?.cues.length || owner.locked) return
   if (linkMode) setLinkMode(false)
-  selectedCues = expandBindings(new Set(owner.cues.map(cue => cue.id)))
+  currentTrack = owner.id
+  selectedCues = new Set(owner.cues.map(cue => cue.id))
   selected = undefined
   refreshTrackControls()
   renderCueForm()
@@ -4314,7 +4348,7 @@ const cueStyleMenu = $('cue-style-menu')
 
 function selectAllCues() {
   const ids = project.tracks.flatMap(track => track.cues.map(cue => cue.id))
-  if (!ids.length) { status('当前工程没有字幕块'); return }
+  if (!ids.length) { status('当前项目没有字幕块'); return }
   if (linkMode) setLinkMode(false)
   selectedCues = expandBindings(new Set(ids))
   selected = undefined
@@ -4421,6 +4455,9 @@ scroll.addEventListener('contextmenu', event => {
   event.preventDefault()
   closeMenus()
   if (timelineMenu.matches(':popover-open')) timelineMenu.hidePopover()
+  const heading = event.target.closest('.track-heading')
+  const headingTrack = heading && project.tracks.find(track => track.id === heading.dataset.trackId)
+  if (!headingTrack && event.target.closest('#track-headings')) return
   const block = event.target.closest('.cue')
   const owner = block && trackFor(block.dataset.cueId)
   const cue = owner?.cues.find(cue => cue.id === block.dataset.cueId)
@@ -4429,30 +4466,37 @@ scroll.addEventListener('contextmenu', event => {
   const locked = ids.some(id => trackFor(id)?.locked)
   const group = cue ? bindingGroupOf(cue.id) : undefined
   const bound = Boolean(group) && ids.length >= 2 && ids.every(id => group.includes(id))
-  const commands = cue ? [
+  timelineMenu.setAttribute('aria-label', headingTrack ? '轨道操作' : cue ? '字幕块操作' : '时间轴操作')
+  const selectTrackLabel = '全选当前轨道字幕块'
+  const commands = headingTrack ? [
+    ['select', selectTrackLabel, () => selectTrackCues(headingTrack), headingTrack.locked || !headingTrack.cues.length],
+    ['pencil', '重命名轨道', () => beginTrackRename(headingTrack, heading.querySelector('.track-name')), headingTrack.locked],
+    [headingTrack.locked ? 'unlock' : 'lock', headingTrack.locked ? '启用轨道' : '禁用轨道', () => toggleTrackLock(headingTrack)],
+    ['trash', '删除轨道', () => deleteTrack(headingTrack), headingTrack.locked, 'danger'],
+  ] : cue ? [
     ['style', '设置样式', () => showCueStyleMenu(block), locked],
     ['close', '清空', clearSelectedCueText, locked],
     ['copy', '复制', copySelection, locked],
     ['trash', '删除', () => deleteSelectedCue(), locked],
     ['link', bound ? '解除绑定' : '绑定', toggleCueBinding, ids.length < 2 || locked],
-    ['split', '拆分双语…', () => splitTrackCommand(owner), Boolean(owner?.locked) || Boolean(owner?.ass) || !owner?.cues.length],
     ['link', '链接字幕', () => setLinkMode(true), Boolean(owner?.locked)],
   ] : [
     ['select', '全选', selectAllCues],
-    ['track', '选中当前轨道全部字幕块', selectTrackCues, !track()?.cues.length],
+    ['select', selectTrackLabel, () => selectTrackCues(), track()?.locked || !track()?.cues.length],
     ['trim-start', '选中播放头之前全部字幕块', () => selectCuesAroundPlayhead('before')],
     ['trim-end', '选中播放头之后全部字幕块', () => selectCuesAroundPlayhead('after')],
-    ['cue', '添加字幕块', () => $('add-cue').click(), Boolean(track()?.locked)],
+    ['plus', '添加字幕块', () => $('add-cue').click(), Boolean(track()?.locked)],
   ]
-  timelineMenu.replaceChildren(...commands.map(([symbol, label, command, disabled]) => {
-    const button = element('button')
+  timelineMenu.replaceChildren(...commands.map(([symbol, label, command, disabled, className]) => {
+    const button = element('button', className)
     button.type = 'button'
     button.setAttribute('role', 'menuitem')
     button.disabled = Boolean(disabled)
     button.append(icon(symbol), element('span', '', label))
     button.addEventListener('click', () => {
       timelineMenu.hidePopover()
-      if (block?.isConnected) block.focus({ preventScroll: true })
+      if (heading?.isConnected) heading.querySelector('.track-name').focus({ preventScroll: true })
+      else if (block?.isConnected) block.focus({ preventScroll: true })
       else $('ruler').focus({ preventScroll: true })
       command()
     })
@@ -4479,95 +4523,8 @@ function hasEmptyLine(text) {
 }
 
 action('delete-cue', () => deleteSelectedCue())
-function splitTrackCommand(owner = track()) {
-  return withProjectOperation(async () => {
-    const current = owner
-    if (!current?.cues.length || current.ass) return
-    if (current.locked) {
-      status('轨道已锁定，解锁后可拆分双语')
-      return
-    }
-    if (current.cues.some(cue => cueDrafts.has(cue.id))) {
-      status('请先应用或取消当前轨道的字幕草稿，再拆分双语。')
-      return
-    }
-    const dialog = $('split-dialog')
-    dialog.returnValue = 'cancel'
-    updateSplitPreview()
-    const choice = await new Promise(resolve => {
-      dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true })
-      dialog.showModal()
-    })
-    if (choice !== 'confirm' || dialog.querySelector('button[value="confirm"]').disabled) return
-    edit(() => {
-      splitTrack(project, current.id, $('split-order').value === 'reverse')
-      currentTrack = project.tracks[0].id
-    })
-    status('已拆分双语字幕')
-  })
-}
-$('split-order').addEventListener('change', updateSplitPreview)
 action('undo', () => restore(undo, redo))
 action('redo', () => restore(redo, undo))
-action('next-review', () => {
-  if (!reviewCues.length) return
-  const activeTrack = trackFor(selected)
-  const activeRow = rows.findIndex(row => row.track === activeTrack)
-  const activeCue = rows[activeRow]?.ordered.findIndex(cue => cue.id === selected) ?? -1
-  const { row, cue } = reviewCues.find(({ rowIndex, cueIndex }) =>
-    rowIndex > activeRow || (rowIndex === activeRow && cueIndex > activeCue)
-  ) ?? reviewCues[0]
-  if (linkMode) setLinkMode(false)
-  pausePlayback()
-  pick(row.track, cue)
-  seek(cue.start)
-  revealTimelinePosition(cue.start)
-  renderViewport()
-  const block = row.buttons.get(cue.id)
-  if (block) {
-    const bounds = scroll.getBoundingClientRect()
-    const target = block.getBoundingClientRect()
-    if (target.top < bounds.top) scroll.scrollTop -= bounds.top - target.top
-    else if (target.bottom > bounds.top + scroll.clientHeight) scroll.scrollTop += target.bottom - bounds.top - scroll.clientHeight
-  }
-  status(hasPicture() && cue.start > mediaDuration ? '已定位待校对字幕，起点超出视频时长。' : '已定位待校对字幕')
-})
-action('complete-review', () => {
-  const cue = findCue(project, selected)
-  if (!cue?.splitNeedsReview) return
-  if (cueDrafts.has(cue.id)) {
-    status('请先应用或取消字幕修改。')
-    return
-  }
-  edit(() => {
-    delete cue.splitNeedsReview
-    cue.reviewed = true
-  })
-  $('cue-text').focus({ preventScroll: true })
-  status('已标为已校对')
-})
-action('toggle-reviewed', () => {
-  const cue = findCue(project, selected)
-  if (!cue) return
-  if (cueDrafts.has(cue.id)) {
-    status('请先应用或取消字幕修改。')
-    return
-  }
-  edit(() => {
-    if (cue.reviewed) delete cue.reviewed
-    else {
-      cue.reviewed = true
-      delete cue.splitNeedsReview
-    }
-  })
-  status(cue.reviewed ? '已标为已校对' : '已标为待校对')
-})
-action('review-filter', () => {
-  reviewFilter = !reviewFilter
-  $('review-filter').setAttribute('aria-pressed', String(reviewFilter))
-  renderViewport()
-  status(reviewFilter ? '只看待校对字幕' : '显示全部字幕')
-})
 action('add-style', () => createStyle())
 action('about-app', async () => {
   $('about-version').textContent = await app.getVersion()
@@ -4606,20 +4563,6 @@ $('project-timecode-format').addEventListener('change', event => {
     project.settings = { fade: false, watermark: false, fadeDuration: 100, ...project.settings, timecodeFormat: event.target.value }
   })
 })
-function applySpellcheckSetting() {
-  const enabled = project.settings?.spellcheck !== false
-  $('project-spellcheck').checked = enabled
-  $('cue-text').spellcheck = enabled
-  if (editorText) editorText.spellcheck = enabled
-}
-$('project-spellcheck').addEventListener('change', event => {
-  const enabled = event.target.checked
-  $('cue-text').spellcheck = enabled
-  if (editorText) editorText.spellcheck = enabled
-  edit(() => {
-    project.settings = { fade: false, watermark: false, fadeDuration: 100, ...project.settings, spellcheck: enabled }
-  })
-})
 action('check-fonts', async () => {
   status('正在读取系统字体…')
   try {
@@ -4642,31 +4585,36 @@ for (const [id, mode] of Object.entries(toolModes)) action(id, () => setToolMode
 action('snap-tool', () => {
   snapping = !snapping
   setToolState('snap-tool', snapping)
+  if (!snapping) {
+    razorSnapTime = undefined
+    updateSnapGuide()
+  }
 })
 const waveformOrder = ['symmetric', 'asymmetric', 'off']
-const waveformLabels = { symmetric: '对称', asymmetric: '非对称', off: '关闭' }
-const waveformIcons = { symmetric: 'wave-symmetric', asymmetric: 'wave-asymmetric', off: 'wave-off' }
+const waveformLabels = { symmetric: '对称波形', asymmetric: '单侧波形', off: '打开音频波形' }
 function setWaveformMode(mode) {
   waveformMode = mode
   const button = $('waveform-mode')
-  button.title = '波形：' + waveformLabels[mode]
-  button.setAttribute('aria-label', '波形显示：' + waveformLabels[mode])
+  button.title = waveformLabels[mode]
+  button.setAttribute('aria-label', waveformLabels[mode])
   button.setAttribute('aria-pressed', String(mode !== 'off'))
-  button.replaceChildren(icon(waveformIcons[mode]))
+  button.replaceChildren(icon(mode === 'asymmetric' ? 'wave-asymmetric' : 'wave-symmetric'))
   drawWaveform(timelineView().usable)
 }
 action('waveform-mode', () => setWaveformMode(waveformOrder[(waveformOrder.indexOf(waveformMode) + 1) % waveformOrder.length]))
 setWaveformMode(waveformMode)
 setToolState('snap-tool', snapping)
 function setToolMode(mode) {
+  rangePress = undefined
+  razorSnapTime = undefined
   toolMode = mode
   linkMode = false
   for (const [id, value] of Object.entries(toolModes)) setToolState(id, value === mode)
   status({
     select: '选择工具',
     split: '分割工具：点击字幕块在点击处分割',
-    'select-forward': '向前选中：点击字幕选中它及其后方的字幕',
-    'select-backward': '向后选中：点击字幕选中它及其前方的字幕',
+    'select-forward': '向前选择：点击选中各轨道右侧的字幕，长按字幕块可拖动',
+    'select-backward': '向后选择：点击选中各轨道左侧的字幕，长按字幕块可拖动',
   }[mode])
   renderViewport()
 }
@@ -4685,6 +4633,32 @@ function setToolState(id, isActive) {
   $(id).classList.toggle('selected', isActive)
   $(id).setAttribute('aria-pressed', String(isActive))
 }
+function cueSplitPoint(cue, at, grid) {
+  const timing = alignCue(grid, cue.start, cue.end)
+  const position = grid.length >= 2
+    ? nearestBoundary(grid, at, timing.start + 1, timing.end - 1)
+    : Math.max(cue.start + 1, Math.min(cue.end - 1, Math.round(at)))
+  return { timing, position }
+}
+function cuePointerTime(event, cue) {
+  return cue.start + deltaFor(event.clientX - event.currentTarget.getBoundingClientRect().left)
+}
+
+function razorSnap(cue, at) {
+  if (!snapping || cue.end - cue.start < 3) return undefined
+  const grid = editingBoundaries()
+  const timing = alignCue(grid, cue.start, cue.end)
+  const min = Math.max(cue.start, timing.start) + 1
+  const max = Math.min(cue.end, timing.end) - 1
+  const head = Math.round(playheadPosition())
+  const edge = nearestBoundary(cueEdgeTimes(), at, min, max)
+  let target = edge
+  if (head >= min && head <= max && (edge === undefined || Math.abs(head - at) <= Math.abs(edge - at))) target = head
+  if (target === undefined || Math.abs(width(target - at)) > 7) return undefined
+  const { position } = cueSplitPoint(cue, target, grid)
+  return position >= min && position <= max ? position : undefined
+}
+
 function splitCueAt(owner, cue, at) {
   if (owner.locked) {
     status('轨道已锁定，解锁后可分割')
@@ -4694,9 +4668,7 @@ function splitCueAt(owner, cue, at) {
     status('字幕太短，无法继续分割')
     return
   }
-  const grid = editingBoundaries()
-  const timing = alignCue(grid, cue.start, cue.end)
-  const position = grid.length >= 2 ? nearestBoundary(grid, at, timing.start + 1, timing.end - 1) : Math.max(cue.start + 1, Math.min(cue.end - 1, Math.round(at)))
+  const { timing, position } = cueSplitPoint(cue, at, editingBoundaries())
   if (position === undefined) { status('字幕不足两帧，无法分割'); return }
   if (position <= cue.start || position >= cue.end) return
   edit(() => {
@@ -4737,19 +4709,16 @@ function trimSelectedToPlayhead(edge) {
   edit(() => { Object.assign(cue, alignCue(editingBoundaries(), edge === 'start' ? at : cue.start, edge === 'end' ? at : cue.end)) })
   status(edge === 'start' ? '已向左裁剪到播放头' : '已向右裁剪到播放头')
 }
-function selectCueRange(owner, cue, direction) {
-  const ordered = [...owner.cues].sort((left, right) => left.start - right.start || left.end - right.end)
-  const index = ordered.findIndex(item => item.id === cue.id)
-  if (index < 0) return
-  const slice = direction === 'forward' ? ordered.slice(index) : ordered.slice(0, index + 1)
-  selectedCues = expandBindings(new Set(slice.map(item => item.id)))
+function selectCueRange(at, forward, owner) {
+  selectedCues = new Set(project.tracks.filter(track => !track.locked)
+    .flatMap(track => track.cues.filter(cue => forward ? cue.end > at : cue.start <= at).map(cue => cue.id)))
   selected = undefined
-  currentTrack = owner.id
+  if (owner && !owner.locked) currentTrack = owner.id
   refreshTrackControls()
   renderCueForm()
   refreshInspectorPreview()
   renderViewport()
-  status((direction === 'forward' ? '已向前选中 ' : '已向后选中 ') + slice.length + ' 条字幕')
+  status((forward ? '已向前选中 ' : '已向后选中 ') + selectedCues.size + ' 条字幕')
 }
 function toggleMarker() {
   if (switchingProject) return
@@ -4766,9 +4735,8 @@ function toggleMarker() {
   updateMarkerButton()
   status(index >= 0 ? '已删除播放头处的标记' : '已在播放头处添加标记')
 }
-function deleteCurrentTrack() {
+function deleteTrack(owner) {
   if (switchingProject) return
-  const owner = track()
   if (!owner) {
     status('没有可删除的轨道')
     return
@@ -4778,10 +4746,12 @@ function deleteCurrentTrack() {
     return
   }
   const index = project.tracks.indexOf(owner)
+  if (index < 0) return
   const cueIds = new Set(owner.cues.map(cue => cue.id))
   edit(() => {
     project.tracks.splice(index, 1)
     project.links = (project.links ?? []).filter(pair => !pair.some(id => cueIds.has(id)))
+    project.bindings = (project.bindings ?? []).map(group => group.filter(id => !cueIds.has(id))).filter(group => group.length >= 2)
     for (const id of cueIds) cueDrafts.delete(id)
     currentTrack = project.tracks[Math.min(index, project.tracks.length - 1)]?.id
     selected = undefined
@@ -4790,7 +4760,6 @@ function deleteCurrentTrack() {
   })
   status('已删除轨道「' + trackLabel(owner) + '」，可撤销')
 }
-action('delete-track', deleteCurrentTrack)
 
 action('split-cue', splitSelectedCue)
 action('trim-start', () => trimSelectedToPlayhead('start'))
@@ -4798,15 +4767,14 @@ action('trim-end', () => trimSelectedToPlayhead('end'))
 action('timeline-delete', () => deleteSelectedCue())
 action('toggle-marker', toggleMarker)
 
-// 编辑开始/结束时间或正文时，实时刷新时长与语速提示。
-for (const id of ['cue-text', 'cue-start', 'cue-end']) {
+// 编辑起止时间时实时刷新字幕时长。
+for (const id of ['cue-start', 'cue-end']) {
   $(id).addEventListener('input', () => {
     const cue = findCue(project, selected)
     if (!cue) return
     updateCueMeta(cue, {
       start: readTime($('cue-start').value),
       end: readTime($('cue-end').value),
-      text: $('cue-text').value,
     })
   })
 }
@@ -4855,7 +4823,7 @@ function setPreviewMaximized(maximize) {
 }
 action('fullscreen-preview', () => setPreviewMaximized(!monitor.classList.contains('preview-maximized')))
 $('preview-progress').addEventListener('input', event => {
-  if (mediaDuration && hasPicture()) {
+  if (mediaDuration) {
     const requested = mediaDuration * Number(event.target.value) / 1000
     seek(magneticPlayheadTime(requested) ?? snapPlayheadTime(requested))
   }
@@ -4864,13 +4832,14 @@ $('preview-progress').addEventListener('input', event => {
 const progressInput = $('preview-progress')
 function seekFromProgress(event) {
   const box = progressInput.getBoundingClientRect()
-  if (!box.width || !mediaDuration || !hasPicture()) return
+  // Seeking can temporarily leave the video without a decoded frame.
+  if (!box.width || !mediaDuration) return
   const fraction = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width))
   const requested = mediaDuration * fraction
   seek(magneticPlayheadTime(requested) ?? snapPlayheadTime(requested))
 }
 progressInput.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || !mediaDuration || !hasPicture()) return
+  if (event.button !== 0 || !mediaDuration) return
   event.preventDefault()
   progressInput.dataset.dragging = 'true'
   progressInput.setPointerCapture(event.pointerId)
@@ -4885,7 +4854,10 @@ function endProgressDrag(event) {
   delete progressInput.dataset.dragging
   if (progressInput.hasPointerCapture?.(event.pointerId)) progressInput.releasePointerCapture(event.pointerId)
 }
-progressInput.addEventListener('pointerup', endProgressDrag)
+progressInput.addEventListener('pointerup', event => {
+  if (progressInput.dataset.dragging === 'true') seekFromProgress(event)
+  endProgressDrag(event)
+})
 progressInput.addEventListener('pointercancel', endProgressDrag)
 progressInput.addEventListener('lostpointercapture', () => { delete progressInput.dataset.dragging })
 function syncPlayback() {
@@ -4933,6 +4905,7 @@ video.addEventListener('loadeddata', () => {
   $('empty-video').hidden = true
   $('play').disabled = false
   applyQuality()
+  applyWatermarkOverlay()
 })
 video.addEventListener('emptied', () => { if (!isSolid()) $('play').disabled = true })
 video.addEventListener('error', () => {
@@ -4942,8 +4915,6 @@ video.addEventListener('error', () => {
   $('empty-video-message').textContent = '视频无法播放'
   $('empty-video-message').hidden = false
   $('empty-video').hidden = false
-  mediaState = 'error'
-  updateEmptyState()
   video.hidden = true
   canvas.hidden = true
   status('无法播放此视频。请检查文件或尝试 H.264/AAC MP4。', 'error')
@@ -5086,10 +5057,15 @@ function endMarquee(event, commit = true) {
   renderViewport()
 }
 $('track-data').addEventListener('pointerdown', event => {
-  if (event.button !== 0 || toolMode !== 'select' || linkMode || event.target.closest('.cue')) return
+  if (event.button !== 0 || linkMode || event.target.closest('.cue') || drag || rangePress || switchingProject) return
   // 空白区域框选：轨道内、轨道下方的空白，以及轨道容器本身都可以起框。
   const lane = event.target.closest('.track-lane')
   if (!lane && !event.target.closest('#track-lanes') && event.target !== $('track-data')) return
+  if (isRangeTool()) {
+    beginRangePress(event, project.tracks.find(track => track.id === lane?.dataset.trackId))
+    return
+  }
+  if (toolMode !== 'select') return
   event.preventDefault()
   const point = marqueePoint(event)
   marquee = { id: event.pointerId, ...point, clientX: event.clientX, clientY: event.clientY, selected, selectedCues: new Set(selectedCues), active: false }
@@ -5105,6 +5081,7 @@ $('track-data').addEventListener('pointermove', updateMarquee)
 $('track-data').addEventListener('pointerup', endMarquee)
 $('track-data').addEventListener('pointercancel', event => endMarquee(event, false))
 $('track-data').addEventListener('lostpointercapture', event => endMarquee(event, false))
+$('track-data').addEventListener('lostpointercapture', event => finishTimelinePress(event, false))
 window.addEventListener('blur', () => { if (marquee) endMarquee({ pointerId: marquee.id }, false) })
 ruler.addEventListener('keydown', event => {
   if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return
@@ -5124,11 +5101,18 @@ function revealTimelinePosition(target, page = false) {
     scroll.scrollLeft = page ? position - playheadMargin : position - usable + playheadMargin
   }
 }
-window.addEventListener('pointermove', pointerMove)
-window.addEventListener('pointerup', event => endDrag(event.pointerId, true))
-window.addEventListener('pointercancel', event => endDrag(event.pointerId, false))
-window.addEventListener('blur', () => endDrag(drag?.pointer, false))
+window.addEventListener('pointermove', event => {
+  moveRangePress(event)
+  pointerMove(event)
+})
+window.addEventListener('pointerup', event => finishTimelinePress(event, true))
+window.addEventListener('pointercancel', event => finishTimelinePress(event, false))
+window.addEventListener('blur', () => {
+  rangePress = undefined
+  endDrag(drag?.pointer, false)
+})
 window.addEventListener('keydown', event => {
+  if (event.target.closest?.('#style-color-picker, #style-font-picker')) return
   // isComposing can be false at the start or end of IME input.
   if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape' && punch) {
@@ -5137,6 +5121,7 @@ window.addEventListener('keydown', event => {
     return
   }
   if (event.key === 'Escape' && drag) endDrag(drag.pointer, false)
+  if (event.key === 'Escape') rangePress = undefined
   if (event.key === 'Escape' && marquee) endMarquee({ pointerId: marquee.id }, false)
   if (event.key === 'Escape' && !findPanel.hidden) {
     event.preventDefault()
@@ -5159,10 +5144,11 @@ window.addEventListener('keydown', event => {
     const command = { n: 'new-project', o: 'open-project', i: 'import-subtitles', e: 'export-subtitles', f: 'menu-find', q: 'menu-quit' }[event.key.toLowerCase()]
     if (command) {
       event.preventDefault()
-      if (!event.repeat) $(command).click()
+      if (!event.repeat && canUseMenuCommand(command)) $(command).click()
       return
     }
   }
+  if (!startPage.hidden) return
   if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') {
     event.preventDefault()
     if (!event.repeat) $(event.shiftKey ? 'save-project-as' : 'save-project').click()
@@ -5386,7 +5372,7 @@ function zoomGripAt(span) {
   const thumbLeft = maxScroll > 0 ? (barWidth - thumbWidth) * Math.min(1, scrollLeft / maxScroll) : 0
   return edge === 'left' ? thumbLeft : thumbLeft + thumbWidth
 }
-// 把柄的指针位置反解成可见跨度。滑块宽度有 24px 下限，长工程缩放到一定程度后
+// 把柄的指针位置反解成可见跨度。滑块宽度有 24px 下限，长项目缩放到一定程度后
 // 把柄位置会停住不再变化；越过这段平台后按对数比例继续缩放，拖到条边时能到最大倍率。
 function zoomSpanForGrip(dx) {
   const { startSpan, duration, usable, edge, barWidth } = zoomDrag
@@ -5553,7 +5539,8 @@ connectDivider('vertical-divider', false)
 $('play').disabled = true
 ensureSelection()
 render()
-setTimeout(() => { void initializeAutosave() }, 300)
+void refreshStartRecents()
+void initializeAutosave().finally(() => { startPage.inert = false })
 
 bindComposition({
   project: () => project,

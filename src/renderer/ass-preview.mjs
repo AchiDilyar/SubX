@@ -18,11 +18,14 @@ export function createAssPreview(host, reportFailure, redraw) {
   const layers = new Map()
   const faceData = new WeakMap()
   let localFonts
+  function readLocalFontFaces() {
+    localFonts ??= window.queryLocalFonts?.().catch(() => []) ?? Promise.resolve([])
+    return localFonts
+  }
 
   async function loadFonts(names) {
-    localFonts ??= window.queryLocalFonts?.().catch(() => []) ?? Promise.resolve([])
     const requested = new Set(names)
-    const matches = (await localFonts).filter(face =>
+    const matches = (await readLocalFontFaces()).filter(face =>
       [face.family, face.fullName, face.postscriptName].some(name => requested.has(fontKey(name))))
     const blobs = await Promise.all(matches.map(face => {
       if (!faceData.has(face)) faceData.set(face, face.blob().catch(() => null))
@@ -163,6 +166,7 @@ export function createAssPreview(host, reportFailure, redraw) {
   return {
     sync,
     draw,
+    readLocalFontFaces,
     ready: id => layers.get(id)?.canvas.dataset.ready === 'true',
     // 图层还在初始化 libass 时既不算就绪，也不该退回基础文本预览，否则会先闪一帧错误排版。
     pending: id => {

@@ -120,10 +120,12 @@ async function run() {
     const capture = await contents.debugger.sendCommand('Page.captureScreenshot', { format: 'png' })
     await writeFile(path, Buffer.from(capture.data, 'base64'))
   }
-  await expect('document.getElementById("ruler").children.length > 0', 'load Electron workspace')
+  await expect('!document.querySelector("#start-page").inert && !document.querySelector("#start-page").hidden && document.querySelector(".workspace").hidden && !document.querySelector("#start-recent-empty").hidden && document.querySelector("#start-recent-list").children.length === 0', 'launch on the start page with no recent projects')
+  assert.deepEqual(await exec('[...document.querySelectorAll("#start-page button")].filter(button => button.checkVisibility()).map(button => button.textContent.trim())'), ['新建项目', '打开项目'])
+  await click('start-new-project')
+  await expect('document.querySelector("#start-page").hidden && !document.querySelector(".workspace").hidden && document.getElementById("ruler").children.length > 0', 'enter the workspace from New Project')
   assert(app.isAccessibilitySupportEnabled(), 'Enable Chromium accessibility for renderer controls')
-  assert(contents.session.isSpellCheckerEnabled(), 'Enable the native spell checker')
-  assert(contents.session.getSpellCheckerLanguages().includes('en-US'), 'Load the en-US spell-check dictionary')
+  assert(!contents.session.isSpellCheckerEnabled(), 'Keep native spell checking disabled')
   assert.equal(await exec('document.querySelector("#timecode").value'), '00:00:00.00', 'Use a 30 fps timebase for empty projects')
   await expect('getComputedStyle(document.querySelector("#styles-tab .icon")).color === "rgb(255, 255, 255)"', 'Show the active tab icon in white')
   await click('settings-tab')
@@ -132,11 +134,9 @@ async function run() {
   await expect('document.querySelector("#font-check-dialog").open && document.querySelector("#font-check-summary").textContent.length > 0', 'open the font check dialog', 30000)
   await exec('document.querySelector("#font-check-dialog button").click()')
   await expect('!document.querySelector("#font-check-dialog").open', 'close the font check dialog')
-  await expect('document.querySelector("#project-spellcheck").checked && document.querySelector("#cue-text").spellcheck === true', 'enable native spellcheck for cue text by default')
-  await expect('getComputedStyle(document.querySelector("#styles-tab .icon")).color !== "rgb(255, 255, 255)"', 'Keep inactive tab icons muted')
+  await expect('getComputedStyle(document.querySelector("#styles-tab .icon")).color === "rgb(171, 175, 182)"', 'Keep inactive tab icons muted')
   await click('styles-tab')
-  await click('qc-tab')
-  await expect('!document.querySelector("#qc-panel").hidden && document.querySelector("#qc-cps").value === "17" && document.querySelector("#qc-summary").textContent.includes("问题")', 'open the quality check panel')
+  await expect('!document.querySelector("#qc-panel, #qc-tab, #project-spellcheck, #review-progress, #review-filter, #next-review, #toggle-reviewed, #complete-review")', 'omit review and quality-check controls')
   await click('text-tools-tab')
   await expect('!document.querySelector("#text-tools-panel").hidden && !document.querySelector("#text-upper").disabled', 'open the text tools panel')
   await click('styles-tab')
@@ -190,7 +190,7 @@ async function run() {
     if (tabHover.color !== tabStyles.inactiveColor) break
   }
   assert.equal(tabHover.background, 'rgba(0, 0, 0, 0)', 'Keep tab hover free of a background block')
-  await expect('getComputedStyle(document.querySelector("#settings-tab")).color === "rgb(242, 244, 247)"', 'Brighten the hovered tab text')
+  await expect('[...document.querySelectorAll("#settings-tab, #settings-tab .icon")].every(node => getComputedStyle(node).color === "rgb(47, 111, 190)")', 'Color the hovered tab text and icon in theme blue')
   await mouse('mouseMoved', 700, 250)
   await exec(`document.querySelector('#tabs-scroll').style.flex = '0 1 160px'`)
   await delay(300)
@@ -250,10 +250,10 @@ async function run() {
     assert.deepEqual(nativeEdit.submenu.items.filter(item => item.type !== 'separator').map(item => item.label), ['撤销', '重做', '整体平移…', '批量编辑…', '查找与替换…'], 'Expose undo, redo, shift, batch edit and find in the native edit menu')
   }
   if (process.env.SUBX_SCREENSHOT_PATH) await captureScreenshot(process.env.SUBX_SCREENSHOT_PATH)
-  assert(await exec('!document.querySelector("#empty-actions").hidden && !document.querySelector("#empty-timeline").hidden'), 'Show first-run actions and the empty timeline hint')
+  assert(await exec('!document.querySelector("#empty-actions, #empty-timeline")'), 'Omit the two empty workspace prompts')
   await click('menu-file')
   await expect('!document.querySelector("#menu-file-popup").hidden && document.querySelector("#menu-file").getAttribute("aria-expanded") === "true"', 'open the file menu with icon items')
-  assert.deepEqual(await exec('[...document.querySelectorAll("#menu-file-popup button")].map(button => button.id)'), ['new-project', 'open-project', 'recent-projects', 'save-project', 'save-project-as', 'menu-open-media', 'blank-video', 'import-subtitles', 'import-script', 'menu-quit'], 'List the file commands in order')
+  assert.deepEqual(await exec('[...document.querySelectorAll("#menu-file-popup button")].map(button => button.id)'), ['new-project', 'open-project', 'recent-projects', 'close-project', 'save-project', 'save-project-as', 'menu-open-media', 'blank-video', 'import-subtitles', 'import-script', 'menu-quit'], 'List the file commands in order')
   assert(await exec('[...document.querySelectorAll("#menu-file-popup button")].every(button => button.querySelector("svg use"))'), 'Give every file command an icon')
   await mouse('mousePressed', 700, 250)
   await mouse('mouseReleased', 700, 250)
@@ -301,7 +301,7 @@ async function run() {
   }
   assert.equal(await exec('getComputedStyle(document.querySelector("#quality")).appearance'), 'none', 'Use the aligned custom select arrow')
   const trackButtons = await exec('[...document.querySelectorAll(".heading-actions button")].map(button => button.id)')
-  assert.deepEqual(trackButtons, ['add-track', 'delete-track'], 'Place delete track immediately after add track')
+  assert.deepEqual(trackButtons, ['add-track'], 'Keep only add track in the heading toolbar')
   const missingTooltips = await exec(`[...document.querySelectorAll('button')].filter(button =>
     button.querySelector('svg') && !button.textContent.trim() &&
     !button.title && !button.dataset.tooltip && !button.getAttribute('aria-label')).map(button => button.id || button.className)`)
@@ -314,9 +314,14 @@ async function run() {
     if (await exec('!document.querySelector(".icon-tooltip").hidden')) break
   }
   await expect('!document.querySelector(".icon-tooltip").hidden && document.querySelector(".icon-tooltip").textContent === "添加轨道"', 'show the add-track tooltip on hover')
-  const deleteTrackBox = await exec(`(() => { const r = document.querySelector('#delete-track').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
-  await mouse('mouseMoved', deleteTrackBox.x, deleteTrackBox.y)
-  await expect('!document.querySelector(".icon-tooltip").hidden && document.querySelector(".icon-tooltip").textContent === "删除轨道"', 'show the delete-track tooltip on hover')
+  const deleteTrackFromMenu = () => exec(`(() => {
+    document.querySelector('.track-heading.active').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    const menu = document.querySelector('#timeline-menu')
+    if (menu.getAttribute('aria-label') !== '轨道操作') throw Error('Expected the track menu')
+    const items = [...menu.querySelectorAll('button')]
+    if (items.map(item => item.textContent).join('|') !== '全选当前轨道字幕块|重命名轨道|禁用轨道|删除轨道') throw Error('Unexpected track commands')
+    items.at(-1).click()
+  })()`)
   await mouse('mouseMoved', 700, 250)
   const undoBox = await exec(`(() => { const b = document.querySelector('#undo'); const r = b.getBoundingClientRect(); return { disabled: b.disabled, x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
   assert(undoBox.disabled, 'Start with undo unavailable')
@@ -326,8 +331,8 @@ async function run() {
   const initialTracks = await exec('document.querySelectorAll(".track-heading").length')
   await click('add-track')
   await expect(`document.querySelectorAll(".track-heading").length === ${initialTracks + 1}`, 'add a track from the heading')
-  await click('delete-track')
-  await expect(`document.querySelectorAll(".track-heading").length === ${initialTracks}`, 'delete the selected track from the heading')
+  await deleteTrackFromMenu()
+  await expect(`document.querySelectorAll(".track-heading").length === ${initialTracks}`, 'delete the selected track from its context menu')
   await click('undo')
   await expect(`document.querySelectorAll(".track-heading").length === ${initialTracks + 1}`, 'undo the track deletion')
   await click('undo')
@@ -356,8 +361,7 @@ async function run() {
     await click('waveform-mode')
 
     await captureScreenshot(process.env.SUBX_ICON_SCREENSHOT_PATH || '/private/tmp/subx-icons-check.png')
-    // #next-review 是带文字的状态按钮，不参与图标按钮的正方形检查。
-    const squares = await exec(`[...document.querySelectorAll('.timeline-controls button:not(#next-review):not(#review-filter), .toolrail button, .heading-actions button, .track-heading button')].every(button => { const r = button.getBoundingClientRect(); return Math.abs(r.width - r.height) < .01 })`)
+    const squares = await exec(`[...document.querySelectorAll('.timeline-controls button, .toolrail button, .heading-actions button, .track-heading button')].every(button => { const r = button.getBoundingClientRect(); return Math.abs(r.width - r.height) < .01 })`)
     assert(squares, 'Keep timeline icon buttons square')
     assert.equal(await exec('getComputedStyle(document.documentElement).getPropertyValue("--accent").trim().toLowerCase()'), '#173e76')
     await click('fullscreen-preview')
@@ -428,14 +432,14 @@ async function run() {
   await expect('document.querySelectorAll(".track-heading").length === ' + trackCountBeforeAdd, 'undo the track added from the heading icon')
   await exec('document.querySelector(".track-heading").click()')
   const trackCountBeforeDelete = await exec('document.querySelectorAll(".track-heading").length')
-  await click('delete-track')
-  await expect('document.querySelectorAll(".track-heading").length === ' + (trackCountBeforeDelete - 1), 'delete the current track from the toolbar button')
+  await deleteTrackFromMenu()
+  await expect('document.querySelectorAll(".track-heading").length === ' + (trackCountBeforeDelete - 1), 'delete the current track from its context menu')
   await click('undo')
   await expect('document.querySelectorAll(".track-heading").length === ' + trackCountBeforeDelete, 'restore the deleted track with undo')
   await click('waveform-mode')
-  await expect(`document.querySelector('#waveform').hidden === false && document.querySelector('#waveform-mode').title.includes('非对称')`, 'switch to the asymmetric waveform')
+  await expect(`document.querySelector('#waveform').hidden === false && document.querySelector('#waveform-mode').title === '单侧波形' && document.querySelector('#waveform-mode').getAttribute('aria-pressed') === 'true'`, 'switch to the asymmetric waveform')
   await click('waveform-mode')
-  await expect(`document.querySelector('#waveform').hidden === true && document.querySelector('#waveform-mode').title.includes('关闭')`, 'turn the waveform display off')
+  await expect(`document.querySelector('#waveform').hidden === true && document.querySelector('#waveform-mode').title === '打开音频波形' && document.querySelector('#waveform-mode').getAttribute('aria-pressed') === 'false' && document.querySelector('#waveform-mode use').getAttribute('href') === '#i-wave-symmetric'`, 'hide the waveform and show the unselected symmetric icon')
   await click('waveform-mode')
   await expect(`document.querySelector('#waveform').hidden === false && document.querySelector('#waveform-mode').title.includes('对称')`, 'restore the symmetric waveform')
   await click('toggle-marker')
@@ -458,16 +462,16 @@ async function run() {
   if (previewMedia) return verifyPreviewPerformance({ directory, click, exec, expect, chooseExport })
   assert.deepEqual(await exec('[...document.querySelectorAll(".track-name")].map(node => node.textContent)'), ['S1', 'S0'])
   const space = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 }
-  for (const selector of ['#ruler', '#timeline-zoom']) {
+  for (const selector of ['#ruler', '#timeline-zoom', '.track-name']) {
     await exec(`document.querySelector(${JSON.stringify(selector)}).focus({ preventScroll: true })`)
     await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...space })
     await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...space })
-    // 标尺与缩放条现在有键盘焦点环；按空格仍然播放/暂停，但不能改变面板边框。
+    // 保留键盘焦点供快捷键使用，按空格时不显示外框。
     await expect(`(() => {
       const style = getComputedStyle(document.querySelector(${JSON.stringify(selector)}))
-      return style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) >= 2 &&
+      return style.outlineStyle === 'none' &&
         getComputedStyle(document.querySelector('.timeline')).borderTopColor === 'rgb(51, 51, 51)'
-    })()`, 'show a keyboard focus ring on ' + selector + ' after Space')
+    })()`, 'keep focus outline hidden on ' + selector + ' after Space')
   }
   const sparseAss = baseAss.replace('Dialogue: 0,0:00:01.00', 'Dialogue: 5,0:00:01.00')
     .replace('Dialogue: 0,0:00:01.50', 'Dialogue: 7,0:00:01.50')
@@ -632,7 +636,7 @@ async function run() {
   }
   await addCue('第一条字幕')
   await expect('document.querySelector(".cue.selected").classList.contains("playing") && getComputedStyle(document.querySelector(".cue.selected")).color === "rgb(255, 255, 255)" && getComputedStyle(document.querySelector(".cue.selected")).backgroundColor === "rgb(168, 98, 26)"', 'highlight the cue under the playhead without changing its base fill')
-  assert(await exec('!document.querySelector("#cue-meta").hidden && document.querySelector("#cue-meta-duration").textContent.includes("秒") && document.querySelector("#cue-meta-cps").textContent.includes("字/秒")'), 'Show cue duration and reading speed')
+  assert(await exec('!document.querySelector("#cue-meta").hidden && document.querySelector("#cue-meta-duration").textContent.includes("秒")'), 'Show cue duration')
   assert.equal(Math.round(await exec('document.querySelector(".cue").getBoundingClientRect().height')), 32, 'Match the cue visual height to the track height')
   assert.equal(Math.round(await exec('document.querySelector(".track-lane").getBoundingClientRect().height')), 32, 'Keep the single-lane track height at 32 pixels')
   assert.equal(await exec('document.querySelector(".cue")?.textContent'), '第一条字幕')
@@ -696,7 +700,7 @@ async function run() {
   await click('add-cue')
   saves.unshift('blank-block.subx')
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save an empty timed cue')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save an empty timed cue')
   const blank = JSON.parse(await readFile(join(directory, 'blank-block.subx'), 'utf8')).tracks[0].cues[0]
   assert.deepEqual([blank.start, blank.end, blank.text], [0, 2000, ''])
   await click('new-project')
@@ -1154,7 +1158,9 @@ async function run() {
     const box = input.getBoundingClientRect()
     return { x: box.left + box.width * .2, y: box.top + box.height / 2, end: box.left + box.width * .7 }
   })()`)
+  await mouse('mouseMoved', progressBar.x, progressBar.y)
   await mouse('mousePressed', progressBar.x, progressBar.y)
+  await expect('document.querySelector("#preview-progress").dataset.dragging === "true"', 'capture the progress-bar drag')
   await mouse('mouseMoved', progressBar.end, progressBar.y)
   await mouse('mouseReleased', progressBar.end, progressBar.y)
   await delay(300)
@@ -1223,39 +1229,27 @@ async function run() {
     await expect("!document.querySelector('#composition-dialog').open && document.querySelector('#status').textContent.includes('合成完成')", 'encode a subtitled video through the composition dialog')
     assert((await stat(join(directory, 'burned.mp4'))).size > 1000)
   } else await click('composition-cancel')
-  await exec(`(() => {
-    document.querySelector('.track-lane .cue').click()
-    const text = document.querySelector('#cue-text')
-    text.value += '草稿'
-    text.dispatchEvent(new Event('input', { bubbles: true }))
-  })()`)
-  await menuCommand('.cue', '拆分双语…')
-  await expect('!document.querySelector("#split-dialog").open && !document.querySelector("#cue-form .discard-draft").hidden && document.querySelector("#status").textContent.includes("先应用或取消")', 'protect pending text when splitting its track')
-  await exec('document.querySelector("#cue-form .discard-draft").click()')
-  await menuCommand('.cue', '拆分双语…')
-  await expect(`document.querySelector('#split-dialog').open && document.querySelector('#split-preview').textContent.includes('上轨 你好') &&
-    document.querySelector('#split-preview').textContent.includes('00:00:16.000') && document.querySelector('#split-preview').textContent.includes('3 行正文')`, 'show the original language order and the reason for an exception')
-  await exec(`(() => {
-    const order = document.querySelector('#split-order')
-    order.value = 'reverse'
-    order.dispatchEvent(new Event('change'))
-  })()`)
-  await expect('document.querySelector("#split-preview").textContent.includes("上轨 Hello")', 'preview reversed language order before splitting')
-  await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await contents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
-  await expect('!document.querySelector("#open-project").disabled && !document.querySelector("#split-dialog").open && document.querySelectorAll(".track-lane").length === 1 && document.querySelector(".cue").textContent.startsWith("你好")', 'cancel split without changing the active track')
   await exec('document.querySelector("video").currentTime = 2.1')
-  await expect('!document.querySelector("video").seeking && document.querySelector("#timecode").value === "00:00:02.01" && document.querySelectorAll(".caption").length === 1', 'hold a frame inside the original bilingual cue')
-  await menuCommand('.cue', '拆分双语…')
+  await expect('!document.querySelector("video").seeking && document.querySelectorAll(".caption").length === 1', 'preview a multiline SRT cue without changing its track')
+  assert.equal(await exec('document.querySelector("#split-dialog") === null'), true, 'Omit the bilingual split dialog')
+  await click('undo')
+  const bilingualSource = await readFile(inputSrt, 'utf16le')
+  await writeFile(join(directory, 'chinese.srt'), bilingualSource.replace('你好\nHello', '你好'), 'utf8')
+  await writeFile(join(directory, 'english.srt'), '1\n00:00:01,000 --> 00:00:03,000\nHello\n')
+  picks.unshift('english.srt', 'chinese.srt')
+  await click('import-subtitles')
+  await expect('document.querySelectorAll(".track-lane").length === 1 && document.querySelector(".cue")?.textContent === "Hello"', 'import English as a separate track')
+  await click('import-subtitles')
+  await expect('document.querySelectorAll(".track-lane").length === 2 && document.querySelector(".cue")?.textContent === "你好"', 'import Chinese above the English track')
+  await menuCommand('.cue', '链接字幕')
   await exec(`(() => {
-    const order = document.querySelector('#split-order')
-    order.value = 'original'
-    order.dispatchEvent(new Event('change'))
+    const cues = [...document.querySelectorAll('.cue')]
+    cues.find(cue => cue.textContent === '你好').click()
+    cues.find(cue => cue.textContent === 'Hello').click()
   })()`)
-  await exec('document.querySelector("#split-dialog button[value=confirm]").click()')
-  await expect('document.querySelectorAll(".track-lane").length === 2', 'split bilingual into two tracks')
-  assert.deepEqual(await exec('Array.from(document.querySelectorAll(".caption")).map(node => node.textContent)'), ['你好', 'Hello'], 'update the paused preview after splitting')
-  await expect('!document.querySelector("#next-review").hidden && document.querySelector("#next-review").textContent === "待校对 2"', 'list two exceptions after splitting')
+  await expect('document.querySelector("#status").textContent === "已建立链接"', 'link two separately imported subtitle tracks')
+  await click('select-tool')
+  assert.deepEqual(await exec('Array.from(document.querySelectorAll(".caption")).map(node => node.textContent)'), ['你好', 'Hello'], 'preview two linked tracks')
   await click('export-subtitles')
   await expect('document.querySelector("#export-format").open && !document.querySelector("#export-merge-row").hidden && document.querySelector("#export-merge-summary").textContent.includes("链接字幕")', 'offer merged bilingual export for a linked track')
   await exec('document.querySelector("#export-merge").click()')
@@ -1281,14 +1275,8 @@ async function run() {
   await click('find-next')
   await expect('document.querySelector("#cue-text").value.includes("Hello") && !document.querySelector("#find-panel").hidden', 'navigate to a cross-track match')
   await exec('document.querySelector("#find-close").click()')
-  await menuCommand('.cue', '拆分双语…')
-  await expect(`document.querySelector('#split-dialog').open && document.querySelector('#split-dialog button[value=confirm]').disabled &&
-    document.querySelector('#split-preview').textContent.includes('已有链接')`, 'prevent a split with no eligible pairs')
-  await exec('document.querySelector("#split-dialog button[value=cancel]").click()')
-  await expect('!document.querySelector("#open-project").disabled && !document.querySelector("#split-dialog").open && document.querySelectorAll(".track-lane").length === 2', 'keep the current tracks when no pair is eligible')
-  await menuCommand('.cue', '链接字幕')
-  await click('next-review')
-  await expect(`document.querySelector('#cue-text').value === '单行' && document.querySelector('#timecode').value === '00:00:02.05' && document.querySelector('#select-tool').getAttribute('aria-pressed') === 'true'`, 'locate the retained single line without starting a link')
+  await exec("[...document.querySelectorAll('.cue')].find(cue => cue.textContent === '单行').click()")
+  await expect("document.querySelector('#cue-text').value === '单行'", 'keep the single-line subtitle editable')
   await exec('document.querySelector("video").currentTime = 2.9')
   await expect(`!document.querySelector('video').seeking && Array.from(document.querySelectorAll('.caption')).some(node => node.textContent === '单行')`, 'hold a frame inside the selected cue')
   await exec(`(() => {
@@ -1302,24 +1290,13 @@ async function run() {
   await expect(`Array.from(document.querySelectorAll('.caption')).some(node => node.textContent === '单行')`, 'show saved text outside the cue editor')
   await click('cue-tab')
   await expect(`Array.from(document.querySelectorAll('.caption')).some(node => node.textContent === '单行（草稿）')`, 'resume the preview when returning to the cue editor')
-  await click('complete-review')
-  await expect('document.querySelector("#status").textContent.includes("先应用或取消") && document.querySelector("#next-review").textContent === "待校对 2"', 'retain the review mark while the cue has a draft')
   await exec('document.querySelector("#cue-form .discard-draft").click()')
   await expect(`Array.from(document.querySelectorAll('.caption')).some(node => node.textContent === '单行')`, 'restore the SRT preview when discarding the draft')
-  await click('complete-review')
-  await expect('document.querySelector("#next-review").textContent === "待校对 1" && document.querySelector("#complete-review").hidden', 'mark the selected exception as reviewed')
-  await click('undo')
-  await expect('document.querySelector("#next-review").textContent === "待校对 2"', 'undo the review completion')
-  await click('redo')
-  await expect('document.querySelector("#next-review").textContent === "待校对 1"', 'redo the review completion')
-  await click('next-review')
-  await expect(`document.querySelector('#cue-text').value === '第一行\\n第二行\\n第三行' && document.querySelector('.cue.selected')?.classList.contains('review') && document.querySelector('#timeline-scroll').scrollLeft > 0`, 'reveal the offscreen three-line exception beyond the video')
-  await click('undo')
   await exec(`(() => {
     document.querySelector('#timeline-scroll').scrollLeft = 0
     document.querySelector('video').currentTime = 2
   })()`)
-  await expect('!document.querySelector("video").seeking && document.querySelector("#timecode").value === "00:00:02.00" && document.querySelector("#timeline-scroll").scrollLeft === 0 && document.querySelectorAll(".caption").length === 2', 'restore the position after navigating review items')
+  await expect('!document.querySelector("video").seeking && document.querySelector("#timecode").value === "00:00:02.00" && document.querySelector("#timeline-scroll").scrollLeft === 0 && document.querySelectorAll(".caption").length === 2', 'restore the position after previewing the subtitle draft')
   const marqueeArea = await exec(`(() => { const lanes = [...document.querySelectorAll('.track-lane')]; const a = lanes[0].getBoundingClientRect(); const b = lanes.at(-1).getBoundingClientRect(); const left = document.querySelector('#track-headings').getBoundingClientRect().right; return { x: left + 3, y: a.top + 3, right: Math.min(document.querySelector('#timeline-scroll').getBoundingClientRect().right - 5, left + 500), bottom: b.bottom - 3 } })()`)
   await mouse('mousePressed', marqueeArea.x, marqueeArea.y)
   await mouse('mouseMoved', marqueeArea.right, marqueeArea.bottom)
@@ -1384,7 +1361,7 @@ async function run() {
   await mouse('mouseReleased', bounds.left + 24 * rulerPoint.scale / 94, bounds.y)
   await expect('document.querySelectorAll(".caption").length === 2 && !document.querySelector("#redo").disabled', 'undo during drag without committing a stale trim')
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save versioned project')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save versioned project')
   const saved = JSON.parse(await readFile(join(directory, 'saved.subx'), 'utf8'))
   assert.equal(saved.links.length, 1)
   assert.equal(saved.tracks[0].cues[0].start, 1000)
@@ -1435,7 +1412,7 @@ async function run() {
     key: "s", ${process.platform === 'darwin' ? 'metaKey' : 'ctrlKey'}: true,
     bubbles: true, cancelable: true,
   }))`)
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save to the current file with the keyboard')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save to the current file with the keyboard')
   const original = join(directory, 'saved.subx')
   if (process.platform !== 'win32') assert.equal((await stat(original)).mode & 0o777, 0o640)
   assert.equal(JSON.parse(await readFile(original, 'utf8')).tracks[0].cues[0].text, '你好！')
@@ -1443,14 +1420,14 @@ async function run() {
   await writeFile(original, external, 'utf8')
   await editTopCue('你好，副本')
   await click('save-project')
-  await expect('document.querySelector("#status").textContent.includes("磁盘上的工程已被修改")', 'protect an externally modified project')
+  await expect('document.querySelector("#status").textContent.includes("磁盘上的项目已被修改")', 'protect an externally modified project')
   assert.equal(await readFile(original, 'utf8'), external)
   await click('save-project-as')
   await expect('!document.querySelector("#save-project-as").disabled && document.querySelector("#status").textContent.includes("选择其他文件")', 'protect the original when Save As selects the same path')
   assert.equal(await readFile(original, 'utf8'), external)
   beforeSavePath = () => editTopCue('另存为期间的修改')
   await click('save-project-as')
-  await expect('document.querySelector("#status").textContent === "已写入工程，仍有尚未保存的修改"', 'keep edits made after Save As starts unsaved')
+  await expect('document.querySelector("#status").textContent === "已写入项目，仍有尚未保存的修改"', 'keep edits made after Save As starts unsaved')
   const copy = join(directory, 'copied.subx')
   assert.equal(JSON.parse(await readFile(copy, 'utf8')).tracks[0].cues[0].text, '你好，副本')
   assert.equal(await exec('document.querySelector("#cue-text").value'), '另存为期间的修改')
@@ -1459,7 +1436,7 @@ async function run() {
   await editTopCue('你好，更新副本')
   assert(await exec('document.title.includes("●")'), 'A new edit after undo creates a distinct history state')
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save again to the new file')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save again to the new file')
   assert.equal(JSON.parse(await readFile(copy, 'utf8')).tracks[0].cues[0].text, '你好，更新副本')
   assert.equal(await readFile(original, 'utf8'), external)
   await editTopCue('临时编辑')
@@ -1491,17 +1468,17 @@ async function run() {
   assert(gbkSrt.includes(Buffer.from([0xc4, 0xe3])), 'write Chinese text as GB18030')
   assert(gbkSrt.includes(0x0d) && gbkSrt.includes(0x0a), 'write CRLF line endings')
   await click('open-project')
-  await expect('document.querySelector("#status").textContent === "已打开工程"', 'reopen saved project')
+  await expect('document.querySelector("#status").textContent === "已打开项目"', 'reopen saved project')
   await editTopCue('你好，重新打开')
   if (process.platform !== 'win32') {
     await chmod(original, 0o440)
     await click('save-project')
-    await expect('document.querySelector("#status").textContent.includes("目标工程文件不可写")', 'preserve read-only project')
+    await expect('document.querySelector("#status").textContent.includes("目标项目文件不可写")', 'preserve read-only project')
     assert.equal(await readFile(original, 'utf8'), external)
     await chmod(original, 0o640)
   }
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save a reopened project in place')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save a reopened project in place')
   assert.equal(JSON.parse(await readFile(original, 'utf8')).tracks[0].cues[0].text, '你好，重新打开')
   await expect('document.querySelector("video").readyState >= 2', 'restored local media')
 
@@ -1525,16 +1502,16 @@ async function run() {
     !document.title.includes('●')`, 'retain the original missing path after choosing a corrupt replacement')
   await click('open-media')
   await expect('document.querySelector("video").readyState >= 2 && document.querySelector("#media-name").textContent === "moved-video.mp4"', 'relink and decode the relocated video')
-  await editTopCue('临时更改已定位工程')
+  await editTopCue('临时更改已定位项目')
   await click('undo')
   assert.equal(await exec('document.querySelector("#cue-text").value'), '你好，重新打开')
   assert(await exec('document.title.includes("●") && document.querySelector("#media-name").textContent === "moved-video.mp4"'), 'Undoing a cue preserves the unsaved relocated reference')
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save the relocated media reference')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save the relocated media reference')
   const relinked = JSON.parse(await readFile(original, 'utf8'))
   assert.deepEqual(relinked, { ...JSON.parse(beforeRelink), media: movedVideo })
   await click('open-project')
-  await expect('document.querySelector("#status").textContent === "已打开工程" && document.querySelector("video").readyState >= 2 && document.querySelector("#media-name").textContent === "moved-video.mp4"', 'reopen the project with the new video location')
+  await expect('document.querySelector("#status").textContent === "已打开项目" && document.querySelector("video").readyState >= 2 && document.querySelector("#media-name").textContent === "moved-video.mp4"', 'reopen the project with the new video location')
 
   await exec('document.querySelector("video").currentTime = 2')
   await expect('document.querySelector("video").currentTime === 2 && !document.querySelector("video").seeking', 'seek restored local media')
@@ -1594,14 +1571,15 @@ async function run() {
   const changeStyle = `(() => {
     const size = document.querySelector('#style-editor input[type=number]')
     size.value = '72'
-    const hex = document.querySelector('.style-hex')
-    const picker = document.querySelector('.style-swatch')
-    picker.value = '#445566'
-    picker.dispatchEvent(new Event('input', { bubbles: true }))
-    if (hex.value !== '#445566') throw Error('Native color does not update hex')
-    hex.value = '#11CC33'
-    hex.dispatchEvent(new Event('input', { bubbles: true }))
-    if (picker.value !== '#11cc33') throw Error('Hex does not update native color')
+    document.querySelector('.style-swatch-button').click()
+    for (const [channel, value] of [['red', '17'], ['green', '204'], ['blue', '51']]) {
+      const field = document.querySelector('#style-color-' + channel)
+      field.value = value
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    if (document.querySelector('#style-color-hex').value !== '#11CC33') throw Error('RGB channels do not update HEX')
+    if (!document.querySelector('.style-swatch-button').style.getPropertyValue('--swatch-color').startsWith('#11cc33')) throw Error('RGB code does not update the swatch')
+    document.querySelector('#style-color-done').click()
   })()`
   await exec(changeStyle)
   await expect(greenAssPixels, 'render the draft ASS color before saving')
@@ -1644,11 +1622,17 @@ async function run() {
     return false
   })()`
   await exec(`(() => {
-    const [fill, outline] = document.querySelectorAll('.style-opacity')
-    if (fill.value !== '100' || outline.value !== '74.9') throw Error('Import the original opacity values')
-    fill.value = '50'
-    outline.value = '0'
-    outline.dispatchEvent(new Event('input', { bubbles: true }))
+    const [fill, outline] = document.querySelectorAll('.style-swatch-button')
+    const setOpacity = (button, expected, value) => {
+      button.click()
+      const input = document.querySelector('#style-color-alpha-value')
+      if (input.value !== expected) throw Error('Import the original opacity value')
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      document.querySelector('#style-color-done').click()
+    }
+    setOpacity(fill, '255', '127')
+    setOpacity(outline, '191', '0')
   })()`)
   await expect('(' + translucentWhite + ') && !(' + assPixels + ')', 'preview independently adjusted fill and outline opacity')
   await exec("document.querySelector('#style-editor form').requestSubmit()")
@@ -1736,7 +1720,7 @@ async function run() {
     name.value = 'Notes'
     name.form.requestSubmit()
   })()`)
-  await expect('document.querySelector("#status").textContent.includes("全工程唯一")', 'reject duplicate style names after merging')
+  await expect('document.querySelector("#status").textContent.includes("全项目唯一")', 'reject duplicate style names after merging')
   await exec(`(() => {
     const name = document.querySelector('#style-editor input[type=text]')
     const size = document.querySelector('#style-editor input[type=number]')
@@ -1860,7 +1844,7 @@ async function run() {
   const savedOnDisk = await readFile(original, 'utf8')
   await writeFile(original, savedOnDisk + '\n')
   await choose('new-project', 'save')
-  await expect('document.querySelector("#status").textContent.includes("磁盘上的工程已被修改")', 'keep unsaved edits when save before switching fails')
+  await expect('document.querySelector("#status").textContent.includes("磁盘上的项目已被修改")', 'keep unsaved edits when save before switching fails')
   assert.equal(await exec('document.querySelectorAll(".track-lane").length'), 4)
 
   await writeFile(original, savedOnDisk)
@@ -1879,9 +1863,9 @@ async function run() {
   const recentRow = await exec(`(() => {
     const row = document.querySelector('#recent-list button')
     const style = getComputedStyle(row)
-    return { background: style.backgroundColor, height: row.getBoundingClientRect().height, time: row.querySelector('.recent-item-time')?.textContent ?? '' }
+    return { radius: style.borderRadius, shadow: style.boxShadow, height: row.getBoundingClientRect().height, time: row.querySelector('.recent-item-time')?.textContent ?? '' }
   })()`)
-  assert.equal(recentRow.background, 'rgba(0, 0, 0, 0)', 'Keep recent rows flat instead of card-like')
+  assert(recentRow.radius === '0px' && recentRow.shadow === 'none', 'Keep recent rows flat instead of card-like')
   assert(recentRow.height < 60, 'Keep recent rows compact: ' + JSON.stringify(recentRow))
   assert(recentRow.time.length > 0, 'Show when the project was last opened: ' + JSON.stringify(recentRow))
   await exec('document.querySelector("#recent-list button").click()')
@@ -1995,7 +1979,7 @@ async function run() {
 
   saves.unshift('blank.subx')
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save the blank video project')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save the blank video project')
   const blankProject = JSON.parse(await readFile(blankProjectFile, 'utf8'))
   assert.equal(blankProject.media.kind, 'solid', 'Persist the blank video as solid media')
   assert.deepEqual([blankProject.media.width, blankProject.media.height, blankProject.media.fps, blankProject.media.duration], [1280, 720, 25, 30000])
@@ -2021,7 +2005,7 @@ async function run() {
   assert(await exec('document.querySelector("#status").textContent.startsWith("第 2 行已打轴")'), 'report the punched line')
 
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save the punched script project')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save the punched script project')
   const punchedProject = JSON.parse(await readFile(blankProjectFile, 'utf8'))
   assert.equal(punchedProject.script.lines.length, 3, 'Persist the imported script')
   assert(punchedProject.tracks.some(track => track.cues.some(cue => cue.scriptLine)), 'Persist the script line on each punched cue')
@@ -2228,7 +2212,7 @@ async function run() {
   await expect('document.querySelectorAll(".track-lane:last-child .cue").length === 2', 'undo context-menu deletion')
   await click('undo')
   await exec('document.querySelector(".track-heading:first-child .track-name").click()')
-  await menuCommand('#ruler', '选中当前轨道全部字幕块')
+  await menuCommand('#ruler', '全选当前轨道字幕块')
   await expect('document.querySelectorAll(".track-lane:first-child .cue.selected").length === 2', 'select every subtitle from the active track')
   // 多选裁剪：拖动其中一条的左边，所有选中块按同一方向、同一时长调整。
   const multiTrimPoint = await exec(`(() => {
@@ -2327,7 +2311,7 @@ async function run() {
   })()`)
   await expect('document.querySelector(".track-heading:first-child .track-name").textContent === "中文轨"', 'rename a track')
   await click('save-project')
-  await expect('document.querySelector("#status").textContent === "已保存工程"', 'save the independent SRT project')
+  await expect('document.querySelector("#status").textContent === "已保存项目"', 'save the independent SRT project')
   const alignment = JSON.parse(await readFile(join(directory, 'alignment.subx'), 'utf8'))
   assert.deepEqual(alignment.links, [])
   assert.equal(alignment.tracks[1].cues[0].start, 1700)
@@ -2345,7 +2329,7 @@ async function run() {
     assert.equal(await close.promise, true, 'Keep the window open until the active project write settles')
   }
   await click('save-project-as')
-  await expect('document.querySelector("#status").textContent === "已写入工程，仍有尚未保存的修改"', 'update the saved state before retrying the window close')
+  await expect('document.querySelector("#status").textContent === "已写入项目，仍有尚未保存的修改"', 'update the saved state before retrying the window close')
   await expect('document.querySelector("#quit-dialog").open', 'prompt to save before closing after the write settles')
   const quitGeometry = await exec("(() => { const box = document.querySelector('#quit-dialog').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2, viewWidth: innerWidth, viewHeight: innerHeight } })()")
   assert.equal(Math.round(quitGeometry.x), Math.round(quitGeometry.viewWidth / 2), 'Center the quit dialog horizontally')
@@ -2412,7 +2396,7 @@ async function run() {
   assert.equal(denseSnap.time, '00:00:01.00', 'Snap the playhead to a dense cue edge: ' + JSON.stringify(denseSnap))
   assert(denseSnap.guide, 'Show the snap guide while the playhead is magnetised')
   await expect('document.querySelector("#snap-guide").hidden', 'Clear the snap guide after releasing the playhead')
-  // 长工程：拖动缩放把柄必须能到达和滚轮相同的最小 / 最大倍率。
+  // 长项目：拖动缩放把柄必须能到达和滚轮相同的最小 / 最大倍率。
   picks.unshift('long.srt')
   await choose('new-project', 'discard')
   await click('import-subtitles')
