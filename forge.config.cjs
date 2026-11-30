@@ -11,13 +11,13 @@ const macIcon = join(__dirname, 'src', 'assets', 'SubX.icns')
 const windowsIcon = join(__dirname, 'src', 'assets', 'SubX.ico')
 const projectIcon = join(__dirname, 'src', 'assets', 'SubXProjectFile.icns')
 // 随包分发的 FFmpeg 内核（npm run fetch:ffmpeg 下载）；没有就不带，运行时回退到系统 PATH。
-const bundledTools = ['ffmpeg', 'ffmpeg.exe', 'ffprobe', 'ffprobe.exe']
+const bundledTools = (process.env.SUBX_SKIP_BUNDLED_FFMPEG === '1' ? [] : ['ffmpeg', 'ffmpeg.exe', 'ffprobe', 'ffprobe.exe'])
   .map(name => join(__dirname, 'resources', name)).filter(existsSync)
 
 module.exports = {
   packagerConfig: {
     asar: true,
-    ignore: [/^\/scripts\/desktop-smoke(?:\/|$)/, /^\/resources(?:\/|$)/, /^\/src\/assets\/SubX\.icns$/, /^\/src\/assets\/SubXProjectFile\.icns$/],
+    ignore: [/^\/(?!src(?:\/|$)|node_modules(?:\/|$)|package\.json$).+/, /^\/src\/assets\/SubX\.icns$/, /^\/src\/assets\/SubXProjectFile\.icns$/],
     appBundleId: 'app.subx.desktop',
     icon: process.platform === 'win32' ? windowsIcon : macIcon,
     win32metadata: {

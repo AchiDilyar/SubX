@@ -25,8 +25,14 @@ if (target.endsWith('.app')) {
   const asar = join(resources, 'app.asar')
   check(existsSync(app), 'macOS executable exists')
   check(existsSync(asar), 'app.asar exists')
-  check(existsSync(join(resources, 'ffmpeg')) && executable(join(resources, 'ffmpeg')), 'bundled ffmpeg runs')
-  check(existsSync(join(resources, 'ffprobe')) && executable(join(resources, 'ffprobe')), 'bundled ffprobe runs')
+  for (const tool of ['ffmpeg', 'ffprobe']) {
+    const path = join(resources, tool)
+    if (process.env.SUBX_SKIP_BUNDLED_FFMPEG === '1') {
+      check(!existsSync(path), 'public package leaves ' + tool + ' to the system')
+    } else {
+      check(existsSync(path) && executable(path), 'bundled ' + tool + ' runs')
+    }
+  }
   check(existsSync(join(resources, 'SubXProjectFile.icns')), 'project document icon exists')
   try {
     const version = execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', join(contents, 'Info.plist')], { encoding: 'utf8' }).trim()
