@@ -30,7 +30,7 @@
 
 在搭载 Apple 芯片的 Mac 上打开 DMG，将 SubX 拖入「应用程序」。这是临时签名的开发预览版，尚未经过 Apple 公证。校验文件和首次启动说明见 [发布说明](https://github.com/AchiDilyar/SubX/releases/tag/v0.1.0-dev.1)。
 
-公开 DMG 的字幕编辑和预览可直接使用。音频波形、帧索引与视频合成需另装 FFmpeg 和 FFprobe。使用 Homebrew 可运行 `brew install ffmpeg`，随后重新打开 SubX。
+公开 DMG 的字幕编辑和预览可直接使用。音频波形、帧索引与视频合成需另装 FFmpeg 和 FFprobe。使用 Homebrew 可运行 `brew install ffmpeg-full`，随后重新打开 SubX。
 
 ## 从源码运行
 
